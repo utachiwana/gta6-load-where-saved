@@ -1,0 +1,4 @@
+# build output and release artifacts (the ZIP and .asi are attached to GitHub Releases, not committed)
+dist/
+*.log
+*.bak

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 330" width="1280" height="330" role="img" aria-label="How the mod hooks into a load: the game asks for the save position, for a prepared spawn point, and scans weapon slots; the mod answers none and empty; then it restores the extras">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1a0838"/><stop offset="1" stop-color="#2c0b4f"/></linearGradient>
+    <linearGradient id="mod" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff2e88"/><stop offset="1" stop-color="#ff9a5a"/></linearGradient>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#c9a8ff"/></marker>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <style>
+    .t{font-family:'Segoe UI',Arial,Helvetica,sans-serif}
+    .n{font-weight:800;font-size:15px;letter-spacing:2px;fill:#ffb8e1}
+    .g{font-size:17px;font-weight:700;fill:#f4eaff}
+    .d{font-size:14.5px;fill:#cdb7ee}
+    .m{font-size:16px;font-weight:800;fill:#fff}
+    .md{font-size:13.5px;fill:#ffe3d1}
+  </style>
+  <rect x="2" y="2" width="1276" height="326" rx="22" fill="url(#bg)" stroke="#5b2c9a" stroke-width="2"/>
+
+  <!-- connectors -->
+  <g stroke="#c9a8ff" stroke-width="3" fill="none" marker-end="url(#ar)">
+    <path d="M232 100 H262"/><path d="M482 100 H512"/><path d="M732 100 H762"/><path d="M982 100 H1012"/>
+  </g>
+
+  <!-- 1 -->
+  <rect x="22" y="28" width="210" height="150" rx="14" fill="#2d1252" stroke="#6d3fb3"/>
+  <text x="38" y="56" class="t n">1  LOAD</text>
+  <text x="38" y="86" class="t g">You press Load</text>
+  <text x="38" y="110" class="t d">The game opens your</text><text x="38" y="130" class="t d">save and starts the</text><text x="38" y="150" class="t d">loading screen.</text>
+  <!-- 2 -->
+  <rect x="272" y="28" width="210" height="150" rx="14" fill="#2d1252" stroke="#6d3fb3"/>
+  <text x="288" y="56" class="t n">2  GAME ASKS</text>
+  <text x="288" y="86" class="t g">Where did I save?</text>
+  <text x="288" y="110" class="t d">The real save position</text><text x="288" y="130" class="t d">comes back unchanged;</text><text x="288" y="150" class="t d">the mod only notes it.</text>
+  <!-- 3 -->
+  <rect x="522" y="28" width="210" height="150" rx="14" fill="#2d1252" stroke="#6d3fb3"/>
+  <text x="538" y="56" class="t n">3  GAME ASKS</text>
+  <text x="538" y="86" class="t g">Prepared spawn?</text>
+  <text x="538" y="110" class="t d">Normally: a spot with an</text><text x="538" y="130" class="t d">animation, maybe km</text><text x="538" y="150" class="t d">away from your save.</text>
+  <!-- 4 -->
+  <rect x="772" y="28" width="210" height="150" rx="14" fill="#2d1252" stroke="#6d3fb3"/>
+  <text x="788" y="56" class="t n">4  GAME SCANS</text>
+  <text x="788" y="86" class="t g">Weapon slots</text>
+  <text x="788" y="110" class="t d">Normally: remove items</text><text x="788" y="130" class="t d">or stow them in the</text><text x="788" y="150" class="t d">car trunk  (-) (lock).</text>
+  <!-- 5 -->
+  <rect x="1022" y="28" width="236" height="150" rx="14" fill="#2d1252" stroke="#6d3fb3"/>
+  <text x="1038" y="56" class="t n">5  WORLD IS UP</text>
+  <text x="1038" y="86" class="t g">Restore the extras</text>
+  <text x="1038" y="110" class="t d">Facing, health, weapon in</text><text x="1038" y="130" class="t d">hand, time, weather and</text><text x="1038" y="150" class="t d">your vehicle, as saved.</text>
+
+  <!-- mod answers -->
+  <g stroke="#ff5fae" stroke-width="2" stroke-dasharray="4 5" opacity="0.8">
+    <path d="M377 178 V214"/><path d="M627 178 V214"/><path d="M877 178 V214"/><path d="M1140 178 V214"/>
+  </g>
+  <g filter="url(#glow)">
+    <rect x="272" y="214" width="210" height="82" rx="14" fill="url(#mod)"/>
+    <rect x="522" y="214" width="210" height="82" rx="14" fill="url(#mod)"/>
+    <rect x="772" y="214" width="210" height="82" rx="14" fill="url(#mod)"/>
+    <rect x="1022" y="214" width="236" height="82" rx="14" fill="url(#mod)"/>
+  </g>
+  <text x="377" y="240" text-anchor="middle" class="t m">MOD: PASSES IT ON</text>
+  <text x="377" y="262" text-anchor="middle" class="t md">answer unchanged,</text><text x="377" y="280" text-anchor="middle" class="t md">remembers the spot</text>
+  <text x="627" y="240" text-anchor="middle" class="t m">ANSWER: “NONE”</text>
+  <text x="627" y="262" text-anchor="middle" class="t md">so you stay at the</text><text x="627" y="280" text-anchor="middle" class="t md">saved spot, no scene</text>
+  <text x="877" y="240" text-anchor="middle" class="t m">ANSWER: “EMPTY”</text>
+  <text x="877" y="262" text-anchor="middle" class="t md">nothing to remove or</text><text x="877" y="280" text-anchor="middle" class="t md">stow; items untouched</text>
+  <text x="1140" y="240" text-anchor="middle" class="t m">MOD: RESTORES</text>
+  <text x="1140" y="262" text-anchor="middle" class="t md">from a small block it</text><text x="1140" y="280" text-anchor="middle" class="t md">wrote into your save</text>
+</svg>

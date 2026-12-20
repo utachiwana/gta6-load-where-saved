@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 96" width="420" height="96" role="img" aria-label="Star this repository on GitHub">
+  <defs>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff2e88"/><stop offset="0.55" stop-color="#ff7a5c"/><stop offset="1" stop-color="#ffb347"/></linearGradient>
+    <linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fffbe0"/><stop offset="1" stop-color="#ffe066"/></linearGradient>
+    <filter id="glow" x="-20%" y="-40%" width="140%" height="180%"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <g filter="url(#glow)">
+    <rect x="8" y="8" width="404" height="80" rx="40" fill="url(#b)"/>
+  </g>
+  <rect x="8" y="8" width="404" height="80" rx="40" fill="none" stroke="#ffe3f6" stroke-opacity="0.7" stroke-width="2"/>
+  <path d="M62 24 L69.4 41.4 L88.2 43.1 L73.9 55.5 L78.3 73.9 L62 64.1 L45.7 73.9 L50.1 55.5 L35.8 43.1 L54.6 41.4 Z" fill="url(#s)" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+  <text x="112" y="43" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-weight="800" font-size="25" letter-spacing="1" fill="#fff">Star this repo</text>
+  <text x="112" y="68" font-family="'Segoe UI',Arial,Helvetica,sans-serif" font-weight="600" font-size="15" fill="#fff3e6">it helps others find the mod</text>
+</svg>
