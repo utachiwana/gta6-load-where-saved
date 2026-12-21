@@ -12,11 +12,13 @@ labels: bug
 
 **Steps**
 1. Where and how you saved (manual save in the pause menu / autosave / after a mission):
-2. Did you have a weapon taken out of the car trunk, were you in a vehicle?
+2. Were you carrying weapons, were you in a vehicle?
 3. What you did to load it (Load Game / Continue):
 
+**Settings you changed** <!-- the line "load where saved: switched off in the ini: ..." in vise.log -->
+
 **Versions**
-- Load Where Saved: <!-- 1.0.0; also the line "load where saved 1.0.0: ready ..." in vise.log -->
+- Load Where Saved: <!-- 1.1.0; also the line "load where saved 1.1.0: ready ..." in vise.log -->
 - Game build: <!-- 1.0.2.1 -->
 - VODKA: <!-- e.g. 0.7.4 -->
 - VISE: <!-- e.g. 0.9.1 -->

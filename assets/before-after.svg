@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 470" width="1280" height="470" role="img" aria-label="Without the mod you are moved to a prepared spawn point and lose your weapons; with the mod you load exactly where you saved">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 470" width="1280" height="470" role="img" aria-label="Without the mod you are moved to a prepared spawn point and lose your weapons; with the mod you carry on where you saved">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1a0838"/><stop offset="1" stop-color="#2c0b4f"/></linearGradient>
     <linearGradient id="bad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff5a6e"/><stop offset="1" stop-color="#ff9a5a"/></linearGradient>
@@ -40,16 +40,16 @@
   <!-- items -->
   <g class="t c">
     <rect x="40" y="388" width="150" height="40" rx="10" fill="#3a1a52" stroke="#6d4a8a"/>
-    <text x="115" y="414" text-anchor="middle" fill="#9a86b3">Pistol  (-)</text>
+    <text x="115" y="414" text-anchor="middle" fill="#9a86b3">Pistol</text>
     <rect x="204" y="388" width="170" height="40" rx="10" fill="#3a1a52" stroke="#6d4a8a"/>
-    <text x="289" y="414" text-anchor="middle" fill="#9a86b3">Shotgun  (lock)</text>
-    <text x="390" y="414" fill="#ff9aa6" font-size="14">removed / stowed in trunk</text>
+    <text x="289" y="414" text-anchor="middle" fill="#9a86b3">Shotgun</text>
+    <text x="390" y="414" fill="#ff9aa6" font-size="14">taken away</text>
   </g>
 
   <!-- RIGHT: with -->
   <rect x="660" y="10" width="610" height="450" rx="22" fill="url(#bg)" stroke="#2ff0d0" stroke-width="2.5"/>
   <text x="690" y="58" class="t h" fill="url(#good)">WITH LOAD WHERE SAVED</text>
-  <text x="690" y="84" class="t s">You appear where you saved. Nothing moves, nothing is taken.</text>
+  <text x="690" y="84" class="t s">You carry on where you saved, with everything you had.</text>
   <g stroke="#3d1b6e" stroke-width="10" stroke-linecap="round" fill="none">
     <path d="M690 330 H1240"/><path d="M850 120 V420"/><path d="M1070 120 V420"/><path d="M690 190 H1240"/>
   </g>

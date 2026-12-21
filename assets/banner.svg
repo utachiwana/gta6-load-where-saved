@@ -109,7 +109,7 @@
           font-size="82" letter-spacing="3" fill="url(#title)" stroke="#ff2e88" stroke-width="1.5">LOAD WHERE SAVED</text>
   </g>
   <text x="640" y="248" text-anchor="middle" font-family="'Segoe UI',Arial,sans-serif" font-weight="700"
-        font-size="22" letter-spacing="5" fill="#fff6d6">SPAWN EXACTLY WHERE YOU SAVED</text>
+        font-size="22" letter-spacing="5" fill="#fff6d6">SAVE ANYWHERE. LOAD RIGHT THERE.</text>
   <text x="640" y="382" text-anchor="middle" font-family="'Segoe UI',Arial,sans-serif" font-weight="700"
         font-size="17" letter-spacing="4" fill="#ffd1ef" filter="url(#glow)">VISE PLUGIN  ·  VODKA  ·  BUILD 1.0.2.1</text>
 </svg>

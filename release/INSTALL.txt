@@ -1,0 +1,26 @@
+GTA VI Load Where Saved 1.1.0
+=============================
+Save anywhere, load right there, with everything you had.
+
+Needs: GTA VI build 1.0.2.1 on VODKA, and VISE 0.9.1 or newer.
+
+Install
+1. Install or update VISE (VODKA launcher: Mods -> VISE, or Install-VISE.cmd from the VISE release).
+2. Close the game. Extract this ZIP into the VODKA folder (the one with vodka.exe).
+   It puts two files into the "plugins" folder:
+     plugins\load-where-saved.asi
+     plugins\load-where-saved.ini
+3. Start the game. In vise.log (next to vodka.exe) you should see:
+     load where saved 1.1.0: ready (...)
+4. Make a new save once; it stores what the mod brings back (health, boosts, vehicle, time, ...).
+
+Settings: every part has its own 1/0 switch in plugins\load-where-saved.ini (described inside).
+Restart the game after changing it.
+
+Uninstall: delete the two files above. Saves keep working.
+
+Problems: attach vise.log (lines starting with "load where saved") to an issue.
+Full guide: https://github.com/utachiwana/gta6-load-where-saved#readme   License: MIT.
+
+Unofficial fan mod. Not affiliated with, endorsed by or sponsored by Rockstar Games or Take-Two Interactive.
+"Grand Theft Auto" and "GTA" are trademarks of their respective owners. No game files are included.

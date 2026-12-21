@@ -1,9 +1,10 @@
-// Load Where Saved 1.0.0 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
+// Load Where Saved 1.1.0 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
 //
 // With "Exact load" on, loading a story save puts the player back exactly as they were when the
-// save was made: same spot and facing, no respawn anim scene, same health, weapon in hand, time,
-// weather, and the vehicle they were in (or had just left) back in its place.
-// With it off the game loads exactly as it does without the mod.
+// save was made: same spot and facing, no respawn anim scene, same health, boosts, weapon in hand, time
+// and weather; the player's vehicles stand where they were left, in the state they were in.
+// Each of these has its own switch in the ini (see Config). With "Exact load" off the game loads exactly
+// as it does without the mod.
 //
 // Saves stay the game's own. The extra state lives in a separate named blob of the save container
 // (VISE save data); the game reads only its own blobs and keeps others untouched, so a save loads
@@ -18,6 +19,20 @@
 //            func_234936 then spawns at the player's current coords, and story000 Method_12
 //            picks a respawn anim scene only for a result that names a scene type.
 // So during the load placement every _FIND_SPAWN_POSITION_FOR_PED for the player answers "none".
+//
+// How the vehicles come back (gamemodes.story000 type_2C8CD7BD1508EAF5, its save data type_71811ED271AA55BA):
+//   every story save already holds the exact place and state of each personal vehicle and of the last
+//   vehicles the player used (AmbientVehicleSaveData). After the save is read the engine runs the scripts'
+//   save callbacks with the kind of the load: 1 and 2 = restart from a checkpoint, 4 = a story save.
+//   For 1 and 2 the vehicle script puts everything back as saved; for 4 it repairs the personal vehicles,
+//   parks them at home (or, with no home, near the player) and drops the others.
+//   So that one callback is told "2" instead of "4". Kind 1 would do the same but reads another inventory.
+//   Personal and stolen vehicles have a switch each:
+//   - both on: the callback is told "2";
+//   - personal only: it is told "4" first (drops the stolen ones from what was read) and then "2";
+//   - stolen only: the game is left alone ("4") and the mod puts the last stolen vehicle back itself.
+//   The damage comes back with the vehicle. With its switch off the mod repairs each vehicle once, when the
+//   game first creates it after the load; the script stamps its id on it then (DECOR_SET_INT).
 
 #include <vise.hpp>
 #include <vise_game.hpp>
@@ -39,6 +54,8 @@ namespace {
 using vise::NativeHandle;
 using vise::Vec3;
 namespace N = vise::natives;
+
+constexpr char kModVersion[] = "1.1.0";
 
 // ---------------------------------------------------------------------------------------------
 // Game function hooks (byte-verified handlers of build 1.0.2.1)
@@ -69,6 +86,46 @@ constexpr uint8_t kSlotCountStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83,
 constexpr uint64_t kRemoveItemsRva = 0x04A8C000u;
 constexpr uint64_t kRemoveItemRva = 0x04A8BFA0u;
 constexpr uint8_t kRemoveStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x34, 0x48};
+// SCRIPT::_REGISTER_SAVE_DATA_STRUCT (getter, setter, load kinds, Type) and _REGISTER_SAVE_DATA_CALLBACK
+// (delegate, load kinds): how a script registers what it keeps in a save.
+constexpr uint64_t kRegStructRva = 0x0450B390u;
+constexpr uint8_t kRegStructStart[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE};
+constexpr uint64_t kRegCallbackRva = 0x0450B2E0u;
+constexpr uint8_t kRegCallbackStart[] = {0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE};
+// Runs the registered callbacks whose kinds include `kind`, each with `kind` as its argument.
+constexpr uint64_t kRunCallbacksRva = 0x029DC250u;
+constexpr uint8_t kRunCallbacksStart[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57,
+                                          0x55, 0x53, 0x48, 0x81, 0xEC, 0x18, 0x01, 0x00, 0x00};
+constexpr uint64_t kCallbackListRva = 0x07BC4788u; // SaveCallbackList
+constexpr uint64_t kAmbientVehicleSaveData = 0x9BE7E597C5321AD9ull; // type name hash
+constexpr uint32_t kLoadStorySave = 4u, kLoadCheckpoint = 2u, kLoadCheckpoints = 3u;
+// PLAYER::_SET_PLAYER_{HEALTH,STAMINA,SPECIAL_ABILITY}_BOOST_ACTIVE (ped, on, silent). The game has no getter,
+// and changes a boost only through these three.
+constexpr uint64_t kBoostRva[3] = {0x04507F50u, 0x04508430u, 0x045082A0u};
+constexpr uint8_t kBoostStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x5E};
+constexpr uint64_t kBoostNative[3] = {N::PLAYER::_SET_PLAYER_HEALTH_BOOST_ACTIVE, N::PLAYER::_SET_PLAYER_STAMINA_BOOST_ACTIVE,
+                                      N::PLAYER::_SET_PLAYER_SPECIAL_ABILITY_BOOST_ACTIVE};
+// DECORATOR::DECOR_SET_INT (entity, decorator, value)
+constexpr uint64_t kDecorSetIntRva = 0x03CDA220u;
+constexpr uint8_t kDecorSetIntStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x43};
+// STATS::_STAT_CHARACTER_CONDITION_EVENT (character, condition): hunger ends the health boost, tiredness the
+// stamina one.
+constexpr uint64_t kConditionRva = 0x04463490u;
+constexpr uint8_t kConditionStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x2A};
+constexpr uint32_t kHungryAndTired = 0xC277344Cu;
+constexpr uint32_t joaat(const char* s) // lower case only
+{
+    uint32_t h = 0;
+    for (; *s; ++s) {
+        h += static_cast<uint8_t>(*s);
+        h += h << 10;
+        h ^= h >> 6;
+    }
+    h += h << 3;
+    h ^= h >> 11;
+    return h + (h << 15);
+}
+constexpr uint32_t kVehicleIdDecor = 0x45EEBD7Du; // int: the vehicle script's own id, the same after a load
 // Natives not wrapped by the SDK (signatures from VISE docs and the game's own scripts).
 constexpr uint64_t kCreateVehicle = 0x5649534543525631ull;        // VISE::_CREATE_VEHICLE u64,v3,f32->i32
 constexpr uint64_t kEntitiesNearPoint = N::ENTITY::_GET_ENTITIES_NEAR_POINT; // v3,f32,set,i32->i32
@@ -80,13 +137,65 @@ constexpr uint64_t kVehicleFromItem = N::MISC::_GET_VEHICLE_FROM_INDEXED_ITEM; /
 constexpr int32_t kEntityTypeVehicle = 2;
 
 // ---------------------------------------------------------------------------------------------
+// Config: what exact load puts back besides the place (load-where-saved.ini), one switch per thing;
+// 0 = the game does it as usual. Read once, before the hooks go in.
+
+struct Config {
+    bool personal_vehicles = true; // the player's own vehicles stay where they were left
+    bool stolen_vehicles = true;   // other vehicles the player used are kept
+    bool vehicle_damage = true;    // 0 = kept vehicles come back repaired
+    bool sit_in_vehicle = true;
+    bool carried_items = true;
+    bool health = true;
+    bool armour = true;
+    bool weapon_in_hand = true;
+    bool boost[3] = {true, true, true}; // health, stamina, special ability
+    bool ability_meter = true;
+    bool waypoint = true;
+    bool time = true;
+    bool weather = true;
+};
+Config cfg;
+
+struct ConfigKey {
+    const wchar_t* key;
+    const char* name;
+    bool* value;
+};
+const ConfigKey kConfigKeys[] = {
+    {L"keep_personal_vehicles", "keep_personal_vehicles", &cfg.personal_vehicles},
+    {L"keep_stolen_vehicles", "keep_stolen_vehicles", &cfg.stolen_vehicles},
+    {L"restore_vehicle_damage", "restore_vehicle_damage", &cfg.vehicle_damage},
+    {L"sit_in_vehicle", "sit_in_vehicle", &cfg.sit_in_vehicle},
+    {L"keep_carried_items", "keep_carried_items", &cfg.carried_items},
+    {L"restore_health", "restore_health", &cfg.health},
+    {L"restore_armour", "restore_armour", &cfg.armour},
+    {L"restore_weapon_in_hand", "restore_weapon_in_hand", &cfg.weapon_in_hand},
+    {L"keep_health_boost", "keep_health_boost", &cfg.boost[0]},
+    {L"keep_stamina_boost", "keep_stamina_boost", &cfg.boost[1]},
+    {L"keep_focus_boost", "keep_focus_boost", &cfg.boost[2]},
+    {L"restore_focus_meter", "restore_focus_meter", &cfg.ability_meter},
+    {L"restore_waypoint", "restore_waypoint", &cfg.waypoint},
+    {L"restore_time", "restore_time", &cfg.time},
+    {L"restore_weather", "restore_weather", &cfg.weather},
+};
+
+// ---------------------------------------------------------------------------------------------
 // The state kept in the save
 
 constexpr char kBlobName[] = "load-where-saved";
 constexpr uint32_t kMagic = 0x3153574Cu; // "LWS1"
-constexpr uint16_t kVersion = 1;
+constexpr uint16_t kVersion = 2;
 
-enum : uint32_t { kInVehicle = 1u, kHasVehicle = 2u, kHasWeather = 4u };
+enum : uint32_t {
+    kInVehicle = 1u,
+    kHasVehicle = 2u,
+    kHasWeather = 4u,
+    kAirborne = 8u, // the aircraft
+    kOnWater = 16u, // the vehicle
+    kEngineOn = 32u,
+    kHasWaypoint = 64u
+};
 
 #pragma pack(push, 1)
 struct State {
@@ -106,8 +215,20 @@ struct State {
     float vx, vy, vz, vheading;
     float veh_body, veh_engine, veh_petrol;
     int32_t seat;
+    // Since version 2; a version 1 block ends here.
+    uint32_t veh_id; // kVehicleIdDecor, 0 = the game does not keep this vehicle
+    float rx, ry, rz;
+    float vel_x, vel_y, vel_z;
+    float veh_tank, veh_dirt; // < 0 = unknown, like `ability` and `armour`
+    uint32_t veh_tyres;       // burst tyres, one bit each
+    uint32_t boosts;          // bit 0 health, 1 stamina, 2 special ability
+    float ability;            // special ability meter, share of full
+    float armour[6];
+    float wx, wy, wz;
 };
 #pragma pack(pop)
+constexpr size_t kStateV1Size = offsetof(State, veh_id);
+static_assert(kStateV1Size == 108u);
 
 uint32_t crc32(const uint8_t* p, size_t n)
 {
@@ -120,17 +241,26 @@ uint32_t crc32(const uint8_t* p, size_t n)
     return ~c;
 }
 
-uint32_t state_crc(const State& s)
+uint32_t state_crc(const State& s, size_t size)
 {
     const auto* b = reinterpret_cast<const uint8_t*>(&s);
     constexpr size_t off = offsetof(State, crc) + sizeof(uint32_t);
-    return crc32(b + off, sizeof(State) - off);
+    return crc32(b + off, size - off);
 }
 
-bool state_ok(const State& s)
+// Checks a block read from a save (`size` bytes, the rest of `s` zero) and fills in what an older one lacks.
+bool state_ok(State& s, uint32_t size)
 {
-    return s.magic == kMagic && s.version == kVersion && s.size == sizeof(State) && s.crc == state_crc(s) &&
-           std::isfinite(s.px) && std::isfinite(s.py) && std::isfinite(s.pz);
+    const size_t want = s.version == 1u ? kStateV1Size : sizeof(State);
+    if (s.magic != kMagic || (s.version != 1u && s.version != kVersion) || size != want || s.size != want ||
+        s.crc != state_crc(s, want) || !std::isfinite(s.px) || !std::isfinite(s.py) || !std::isfinite(s.pz))
+        return false;
+    if (s.version == 1u) {
+        s.veh_tank = s.veh_dirt = s.ability = -1.0f;
+        for (float& a : s.armour)
+            a = -1.0f;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -152,7 +282,7 @@ struct Shared { // touched by the detours on the game's script thread
 };
 Shared s;
 
-enum class Phase { idle, wait_ready, settle, vehicle_model, vehicle_create, vehicle_find, done };
+enum class Phase { idle, wait_ready, settle, vehicle_wait, vehicle_model, vehicle_create, vehicle_find, done };
 
 struct Plugin {
     vise::Host host{nullptr};
@@ -162,6 +292,12 @@ struct Plugin {
     Handler* orig_rm1 = nullptr;
     Handler* orig_rm2 = nullptr;
     Handler* orig_count = nullptr;
+    vise_handle_t h_reg_struct{}, h_reg_callback{}, h_run_callbacks{}, h_boost[3]{}, h_condition{}, h_decor{};
+    Handler* orig_decor = nullptr;
+    Handler* orig_reg_struct = nullptr;
+    Handler* orig_reg_callback = nullptr;
+    Handler* orig_boost[3]{};
+    Handler* orig_condition = nullptr;
     wchar_t ini[MAX_PATH * 2]{};
 
     vise_gameui_api_v1 ui{};
@@ -191,7 +327,19 @@ struct Plugin {
     double rearm_left = 0.0;
     double timer = 0.0;
     uint32_t seen_blocked = 0;
-    Vec3 veh_target{};
+    NativeHandle veh{};       // the saved vehicle, once found
+    double search_left = 0.0; // to the next search for it
+    double hold_search_left = 0.0; // the same for hold_tick: sharing one timer could starve the restore
+    bool held = false;        // the player (and an aircraft) is frozen until seated
+    // restore_vehicle_damage=0: the vehicles already seen since the load, and whether it was one the mod placed.
+    bool repair_armed = false;
+    uint32_t repair_epoch = 0, repair_cursor = 0, repaired_count = 0;
+    uint32_t repaired[64]{};
+    // Boosts the mod switched on after a load: the game's scripts do not know them, so the mod ends them too.
+    uint32_t own_boosts = 0;
+    uint32_t own_character = 0;
+    NativeHandle own_ped{};
+    bool own_active = false;
 };
 Plugin g;
 
@@ -234,7 +382,7 @@ bool window_open()
 // Event ring for the diagnostics: the detours only store plain numbers, the tick prints them.
 struct Ev {
     uint64_t ms;
-    uint8_t type; // 1 slot count, 2 spawn query, 3 respawn coords, 4 item removal
+    uint8_t type; // 1 slot count, 2 spawn query, 3 respawn coords, 4 item removal, 5 save callbacks
     uint8_t flag;
     int32_t i0;
     uint32_t u0, u1, u2;
@@ -250,6 +398,143 @@ void ev_push(uint8_t type, uint8_t flag, int32_t i0, uint32_t u0, uint32_t u1, u
     Ev& e = g_ev[h % kEvCap];
     e = Ev{GetTickCount64(), type, flag, i0, u0, u1, u2, f0, f1, f2};
 }
+
+// ---------------------------------------------------------------------------------------------
+// Vehicles: the vehicle script's save callback (see the top of the file)
+
+struct SaveCallback {
+    uint8_t kinds;
+    uint8_t pad[3];
+    uint32_t script;
+    uint32_t delegate; // the engine's id of the callback
+};
+static_assert(sizeof(SaveCallback) == 12);
+struct SaveCallbackList {
+    uint32_t capacity, count;
+    const SaveCallback* data;
+};
+using RunCallbacks = void(uint32_t count, const SaveCallback* list, uint32_t kind);
+RunCallbacks* g_orig_run_callbacks = nullptr;
+uint64_t g_image = 0;
+std::atomic<bool> g_vehicle_struct_seen{false}; // the next callback registered is the vehicle script's
+std::atomic<bool> g_vehicle_known{false};
+std::atomic<uint32_t> g_vehicle_script{0}, g_vehicle_delegate{0};
+
+void on_reg_struct(NativeCtx* ctx)
+{
+    if (ctx && ctx->arg_count == 4 && ctx->args && ctx->args[3]) {
+        // As the engine reads it: Type -> tagged type handle -> 64-bit name hash.
+        const uint64_t handle = *reinterpret_cast<const uint64_t*>(ctx->args[3] + 0x10u);
+        const uint64_t type = handle & ~7ull;
+        if ((handle & 3u) != 1u && type && *reinterpret_cast<const uint64_t*>(type + 0x10u) == kAmbientVehicleSaveData)
+            g_vehicle_struct_seen = true;
+    }
+    g.orig_reg_struct(ctx);
+}
+
+void on_reg_callback(NativeCtx* ctx)
+{
+    const bool vehicles = g_vehicle_struct_seen.exchange(false) && ctx && ctx->arg_count == 2 && ctx->args &&
+                          static_cast<uint32_t>(ctx->args[1]) == 7u;
+    g.orig_reg_callback(ctx);
+    if (!vehicles || !g_image)
+        return;
+    const auto* list = reinterpret_cast<const SaveCallbackList*>(g_image + kCallbackListRva);
+    if (!list->count || !list->data)
+        return;
+    const SaveCallback& last = list->data[list->count - 1u];
+    g_vehicle_script = last.script;
+    g_vehicle_delegate = last.delegate;
+    g_vehicle_known = true;
+}
+
+void on_run_callbacks(uint32_t count, const SaveCallback* list, uint32_t kind)
+{
+    const uint32_t k = kind & 0xFFu;
+    uint32_t at = count;
+    if (s.enabled.load() && cfg.personal_vehicles && (k & kLoadStorySave) && !(k & kLoadCheckpoints) && g_vehicle_known.load())
+        for (at = 0; at < count; ++at)
+            if (list[at].script == g_vehicle_script.load() && list[at].delegate == g_vehicle_delegate.load() &&
+                (list[at].kinds & kLoadCheckpoint))
+                break;
+    ev_push(5, at >= count ? 0 : cfg.stolen_vehicles ? 1 : 2, static_cast<int32_t>(at), k, count, g_vehicle_known.load() ? 1u : 0u,
+            0, 0, 0);
+    if (at >= count) {
+        g_orig_run_callbacks(count, list, kind);
+        return;
+    }
+    g_orig_run_callbacks(at, list, kind);
+    if (!cfg.stolen_vehicles) // as a story save first: the script forgets the stolen vehicles it just read
+        g_orig_run_callbacks(1u, list + at, kind);
+    g_orig_run_callbacks(1u, list + at, kLoadCheckpoint);
+    g_orig_run_callbacks(count - at - 1u, list + at + 1u, kind);
+}
+
+// The vehicles the vehicle script has just stamped with their id (only watched with restore_vehicle_damage=0).
+struct Stamped {
+    uint64_t lo, hi;
+    uint32_t id;
+};
+constexpr uint32_t kStampCap = 64;
+Stamped g_stamp[kStampCap];
+std::atomic<uint32_t> g_stamp_head{0};
+std::atomic<uint32_t> g_stamp_mark{0}, g_load_epoch{0}; // where the current load began
+
+void on_decor_set_int(NativeCtx* ctx)
+{
+    g.orig_decor(ctx);
+    if (!ctx || ctx->arg_count != 4 || !ctx->args || static_cast<uint32_t>(ctx->args[2]) != kVehicleIdDecor)
+        return;
+    const uint32_t h = g_stamp_head.load();
+    g_stamp[h % kStampCap] = Stamped{ctx->args[0], ctx->args[1], static_cast<uint32_t>(ctx->args[3])};
+    g_stamp_head.store(h + 1u);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Boosts: which are on, as the game's scripts set them
+
+struct Boost {
+    std::atomic<uint64_t> ped_lo{0}, ped_hi{0};
+    std::atomic<bool> on{false};
+};
+Boost g_boost[3];
+std::atomic<bool> g_own_boost_call{false};
+std::atomic<uint32_t> g_script_boosts{0}; // boosts the scripts switched on since the last tick: theirs from then on
+std::atomic<uint32_t> g_conditions{0};    // 1 hungry, 2 tired
+
+void note_boost(int b, uint64_t lo, uint64_t hi, bool on)
+{
+    Boost& e = g_boost[b];
+    if (!on && (e.ped_lo.load() != lo || e.ped_hi.load() != hi))
+        return; // off for the character the player has just left
+    e.ped_lo = lo;
+    e.ped_hi = hi;
+    e.on = on;
+}
+
+template <int B>
+void on_boost(NativeCtx* ctx)
+{
+    if (ctx && ctx->arg_count == 4 && ctx->args && !g_own_boost_call.load()) {
+        const bool on = static_cast<uint32_t>(ctx->args[2]) != 0u;
+        note_boost(B, ctx->args[0], ctx->args[1], on);
+        if (on)
+            g_script_boosts.fetch_or(1u << B);
+    }
+    g.orig_boost[B](ctx);
+}
+
+void on_condition(NativeCtx* ctx)
+{
+    if (ctx && ctx->arg_count == 2 && ctx->args) {
+        const uint32_t c = static_cast<uint32_t>(ctx->args[1]);
+        g_conditions.fetch_or(c == joaat("hungry") ? 1u : c == joaat("tired") ? 2u : c == kHungryAndTired ? 3u : 0u);
+    }
+    g.orig_condition(ctx);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The player's place
 
 void on_respawn_coords(NativeCtx* ctx)
 {
@@ -269,7 +554,11 @@ void on_respawn_coords(NativeCtx* ctx)
     s.sy = v[1];
     s.sz = v[2];
     s.ped_known = false;
+    for (Boost& b : g_boost)
+        b.on = false; // a new world: nothing is boosted yet
     s.blocked_at_arm = s.blocked.load();
+    g_stamp_mark = g_stamp_head.load();
+    g_load_epoch.fetch_add(1);
     s.armed_ms = now_ms();
     s.d_resp_armed.fetch_add(1);
 }
@@ -352,7 +641,6 @@ void on_find_spawn(NativeCtx* ctx)
 std::atomic<uint32_t> g_kept_items{0};
 std::atomic<uint32_t> g_hidden_counts{0};
 int g_log_events = 1; // load_where_saved.ini: log_events
-
 bool is_player_inv(uint32_t inv_id) { return (inv_id & 0xFFFFFFF0u) == 0xC0000000u; } // 0xC0000002 Lucia, 0xC0000003 Jason
 
 // The story stash scans exactly these four slots of both characters (logs: one burst of four counts per
@@ -368,7 +656,7 @@ bool is_stash_slot(uint32_t slot)
 // for the characters' own inventories.
 bool stash_phase(uint32_t inv_id)
 {
-    return s.enabled.load() && s.loading.load() != 0 && window_open() && is_player_inv(inv_id);
+    return s.enabled.load() && cfg.carried_items && s.loading.load() != 0 && window_open() && is_player_inv(inv_id);
 }
 
 void on_slot_count(NativeCtx* ctx)
@@ -439,6 +727,8 @@ void load_config()
     // log_events: 0 = only the summary lines, 1 = also the spawn/respawn/removal events and the scans of the
     // slots the mod hides (default), 2 = every inventory slot scan of the characters during a load.
     g_log_events = GetPrivateProfileIntW(L"load_where_saved", L"log_events", 1, g.ini);
+    for (const ConfigKey& k : kConfigKeys)
+        *k.value = GetPrivateProfileIntW(L"load_where_saved", k.key, 1, g.ini) != 0;
 }
 
 void ui_setup()
@@ -499,6 +789,31 @@ bool mission_active()
     return r.has_value() && *r;
 }
 
+uint32_t vehicle_id(NativeHandle h)
+{
+    const auto i = inv();
+    if (!i.call<bool>(N::DECORATOR::DECOR_IS_REGISTERED_AS_TYPE, kVehicleIdDecor, int32_t{3}) ||
+        !i.call<bool>(N::DECORATOR::DECOR_EXIST_ON, h, kVehicleIdDecor))
+        return 0;
+    return static_cast<uint32_t>(i.call<int32_t>(N::DECORATOR::DECOR_GET_INT, h, kVehicleIdDecor));
+}
+
+// Boats and aircraft must not be "placed on the ground".
+bool stands_on_ground(uint64_t model)
+{
+    const auto i = inv();
+    return !i.call<bool>(N::VEHICLE::IS_THIS_MODEL_A_BOAT, model) &&
+           !i.call<bool>(N::VEHICLE::IS_THIS_MODEL_A_PLANE, model) &&
+           !i.call<bool>(N::VEHICLE::IS_THIS_MODEL_A_HELI, model);
+}
+
+// The special ability meter counts up to rank / 5, one more while boosted (shared type_E3776DF773F45BA4).
+float ability_full(NativeHandle ped, bool boosted)
+{
+    const int32_t rank = inv().call<int32_t>(N::ATTRIBUTE::GET_ATTRIBUTE_RANK, ped, int32_t{33});
+    return (static_cast<float>(rank) + (boosted ? 5.0f : 0.0f)) / 5.0f;
+}
+
 bool capture(State& st)
 {
     const auto player = vise::game::Player::local(inv());
@@ -509,7 +824,7 @@ bool capture(State& st)
     if (health <= 0)
         return false;
     const Vec3 p = ped.coords();
-    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || p.z > 1000.0f)
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || p.z > 2700.0f) // the scripts' own limit
         return false;
     std::memset(&st, 0, sizeof st);
     st.magic = kMagic;
@@ -533,9 +848,28 @@ bool capture(State& st)
         st.weather_blend = w->blend;
         st.flags |= kHasWeather;
     }
+    const auto i = inv();
+    const NativeHandle me = ped.handle();
+    for (int b = 0; b < 3; ++b)
+        if (g_boost[b].on.load() && g_boost[b].ped_lo.load() == me.lo && g_boost[b].ped_hi.load() == me.hi)
+            st.boosts |= 1u << b;
+    const float full = ability_full(me, (st.boosts & 4u) != 0u);
+    st.ability = full > 0.0f ? i.call<float>(N::PLAYER::_GET_PLAYER_SPECIAL_ABILITY_METER, me, int32_t{0}) / full : -1.0f;
+    for (int32_t z = 0; z < 6; ++z)
+        st.armour[z] = i.call<float>(N::PED::_GET_PED_ARMOUR_ON_BODY_PART, me, z);
+    if (const auto w = world.waypoint_coords()) {
+        st.flags |= kHasWaypoint;
+        st.wx = w->x;
+        st.wy = w->y;
+        st.wz = w->z;
+    }
     const auto in_now = player.current_vehicle(false);
-    const auto veh = in_now.valid() ? in_now : player.current_vehicle(true);
-    if (veh.valid() && veh.exists()) {
+    // GET_VEHICLE_PED_IS_USING knows only the present; the last vehicle has a native of its own.
+    const auto veh = in_now.valid()
+                         ? in_now
+                         : vise::game::Vehicle(i, i.call<NativeHandle>(N::PED::_GET_LAST_VEHICLE_PED_WAS_USING, me));
+    if (veh.valid() && veh.exists() &&
+        (in_now.valid() || i.call<bool>(N::VEHICLE::IS_VEHICLE_DRIVEABLE, veh.handle(), false, false))) {
         const Vec3 v = veh.coords();
         const float dx = v.x - p.x, dy = v.y - p.y;
         if (in_now.valid() || dx * dx + dy * dy < 60.0f * 60.0f) { // only the car at hand
@@ -555,22 +889,44 @@ bool capture(State& st)
                 st.veh_petrol = -1.0f;
             const auto driver = veh.ped_in_seat(-1);
             st.seat = (in_now.valid() && !(driver == ped.handle())) ? 0 : -1;
+            st.veh_id = vehicle_id(veh.handle());
+            const Vec3 r = veh.rotation_rad(), u = veh.get_velocity();
+            st.rx = r.x;
+            st.ry = r.y;
+            st.rz = r.z;
+            st.vel_x = u.x;
+            st.vel_y = u.y;
+            st.vel_z = u.z;
+            st.veh_tank = veh.petrol_tank_health();
+            st.veh_dirt = i.call<float>(N::VEHICLE::GET_VEHICLE_DIRT_LEVEL, veh.handle());
+            for (int32_t t = 0; t < vise::game::Vehicle::kScriptTyreCount; ++t)
+                if (i.call<bool>(N::VEHICLE::IS_VEHICLE_TYRE_BURST, veh.handle(), t, false))
+                    st.veh_tyres |= 1u << t;
+            if (i.call<bool>(N::VEHICLE::GET_IS_VEHICLE_ENGINE_RUNNING, veh.handle()))
+                st.flags |= kEngineOn;
+            if (i.call<bool>(N::ENTITY::IS_ENTITY_IN_WATER, veh.handle()))
+                st.flags |= kOnWater;
+            else if (!stands_on_ground(st.veh_model) && i.call<bool>(N::ENTITY::IS_ENTITY_IN_AIR, veh.handle()))
+                st.flags |= kAirborne;
         }
     }
-    st.crc = state_crc(st);
+    st.crc = state_crc(st, sizeof st);
     return true;
 }
 
-// The standing vehicle of `model` closest to `at` within `radius` (moving traffic is skipped), or
-// an invalid handle. `dist` receives its distance.
-NativeHandle find_vehicle(uint64_t model, Vec3 at, float radius, float* dist = nullptr)
+// The saved vehicle near its saved place, or an invalid handle; `dist` receives how far from it. One the game
+// keeps is known by its id; for any other only the same model on the very spot will do - never somebody
+// else's car of that model down the street.
+NativeHandle find_vehicle(const State& st, float* dist = nullptr)
 {
     const auto i = inv();
+    const Vec3 at{st.vx, st.vy, st.vz};
+    const float radius = st.veh_id ? 300.0f : 8.0f;
     const auto set = i.try_call<uint64_t>(kCreateItemset, true);
     if (!set.has_value() || *set == 0)
         return {};
     NativeHandle found{};
-    float best = radius * radius + 1.0f;
+    float best = radius * radius * 4.0f;
     const int32_t n = i.call<int32_t>(kEntitiesNearPoint, at, radius, *set, kEntityTypeVehicle);
     const int32_t size = n > 0 ? i.call<int32_t>(kItemsetSize, *set) : 0;
     for (int32_t k = 0; k < size && k < 256; ++k) {
@@ -579,7 +935,7 @@ NativeHandle find_vehicle(uint64_t model, Vec3 at, float radius, float* dist = n
         if (!h.valid())
             continue;
         const vise::game::Vehicle v(i, h);
-        if (v.model_hash() != model || v.speed() > 1.0f)
+        if (v.model_hash() != st.veh_model || (st.veh_id ? vehicle_id(h) != st.veh_id : v.speed() > 1.0f))
             continue;
         const Vec3 p = v.coords();
         const float dx = p.x - at.x, dy = p.y - at.y, d2 = dx * dx + dy * dy;
@@ -673,10 +1029,14 @@ void save_data_tick(double dt)
     if (!g.have_generation || gen != g.generation) { // a save was loaded
         g.have_generation = true;
         g.generation = gen;
-        g.pending_valid = st == VISE_OK && present == 1 && size == sizeof(State) && state_ok(loaded);
+        g.pending_valid = st == VISE_OK && present == 1 && state_ok(loaded, size);
         g.pending = loaded;
         g.pending_gen = gen;
         g.phase = g.pending_valid ? Phase::wait_ready : Phase::idle;
+        g.veh = {};
+        g.search_left = 0.0;
+        g.hold_search_left = 0.0;
+        g.own_boosts = 0; // they went with the old world
         g.timer = 0.0;
         g.capture_timer = -5.0; // let the load settle before the first capture
         logf(VISE_LOG_INFO, "load where saved: save loaded (generation %llu): %s",
@@ -745,37 +1105,265 @@ void ensure_saved_weapon(const vise::game::NativeInvoker& i, vise::NativeHandle 
         w.equip(ped_h, weapon_hash, true);
 }
 
+void set_boost(int b, NativeHandle ped, bool on)
+{
+    g_own_boost_call = true;
+    (void)inv().invoke_void(kBoostNative[b], ped, on, true);
+    g_own_boost_call = false;
+    note_boost(b, ped.lo, ped.hi, on);
+}
+
+// The boosts the mod gave back end as the scripts would end them: by hunger or tiredness, death or arrest.
+// They stay with their character, and once a script switches one on it is the script's again.
+void boosts_tick()
+{
+    const uint32_t scripts = g_script_boosts.exchange(0);
+    const uint32_t conditions = g_conditions.exchange(0);
+    if (!g.own_boosts)
+        return;
+    const auto i = inv();
+    const auto ped = vise::game::Player::local(i).ped();
+    if (!ped.valid() || !ped.exists())
+        return;
+    if (vise::game::Protagonist(i).get_character_hash() != g.own_character) {
+        if (g.own_active) {
+            for (int b = 0; b < 3; ++b)
+                if ((g.own_boosts & (1u << b)) && !(scripts & (1u << b)))
+                    set_boost(b, g.own_ped, false);
+            g.own_active = false;
+        }
+        return;
+    }
+    g.own_boosts &= ~scripts;
+    uint32_t end = conditions;
+    if (i.call<bool>(N::PED::IS_PED_DEAD_OR_DYING, ped.handle(), true) ||
+        i.call<bool>(N::PLAYER::IS_PLAYER_BEING_ARRESTED, ped.handle(), true))
+        end = 7u;
+    for (int b = 0; b < 3; ++b) {
+        const uint32_t bit = 1u << b;
+        if (!(g.own_boosts & bit))
+            continue;
+        if (g.own_active && (end & bit))
+            set_boost(b, ped.handle(), false);
+        else if (!g.own_active && !(end & bit))
+            set_boost(b, ped.handle(), true);
+    }
+    g.own_ped = ped.handle();
+    g.own_active = true;
+    g.own_boosts &= ~end;
+}
+
 void restore_ped(const State& st)
 {
     const auto i = inv();
     const auto ped = vise::game::Player::local(i).ped();
     ped.set_heading_rad(st.heading);
-    if (st.health > 0 && st.health <= ped.max_health())
-        ped.set_health(st.health);
-    ensure_saved_weapon(i, ped.handle(), st.weapon);
-    g.rearm_weapon = (st.weapon != 0u && st.weapon != 0x5595784Fu);
+    // Boosts first: they raise the most health and ability there can be.
+    g_conditions = 0;
+    g_script_boosts = 0;
+    g.own_boosts = 0;
+    for (int b = 0; b < 3; ++b)
+        if (cfg.boost[b] && (st.boosts & (1u << b)) && !g_boost[b].on.load()) {
+            set_boost(b, ped.handle(), true);
+            g.own_boosts |= 1u << b;
+        }
+    g.own_character = st.character;
+    g.own_ped = ped.handle();
+    g.own_active = true;
+    if (cfg.ability_meter && st.ability >= 0.0f && std::isfinite(st.ability)) { // the way the scripts carry it over a character switch
+        (void)i.invoke_void(N::PLAYER::_SET_PLAYER_SPECIAL_ABILITY_METER, ped.handle(), int32_t{0}, 0.0f);
+        (void)i.invoke_void(N::PLAYER::_CHANGE_PED_SPECIAL_ABILITY_METER, ped.handle(), int32_t{0},
+                            std::fmin(st.ability, 1.0f), false, true);
+    }
+    for (int32_t z = 0; z < 6; ++z)
+        if (cfg.armour && std::isfinite(st.armour[z]) && st.armour[z] > 0.0f &&
+            st.armour[z] > i.call<float>(N::PED::_GET_PED_ARMOUR_ON_BODY_PART, ped.handle(), z))
+            ped.set_armour_zone(z, st.armour[z]);
+    if (cfg.health && st.health > 0) // the maximum is lower when the health boost is not brought back
+        ped.set_health(st.health < ped.max_health() ? st.health : ped.max_health());
+    const uint32_t weapon = cfg.weapon_in_hand ? st.weapon : 0u;
+    ensure_saved_weapon(i, ped.handle(), weapon); // with 0 it only makes sure weapons can be selected
+    g.rearm_weapon = (weapon != 0u && weapon != 0x5595784Fu);
     g.rearm_left = g.rearm_weapon ? 3.0 : 0.0;
     const vise::game::World world(i);
-    if (st.clock_h >= 0 && st.clock_h < 24 && st.clock_m >= 0 && st.clock_m < 60)
+    if (cfg.waypoint && (st.flags & kHasWaypoint) && !world.is_waypoint_active()) // the game drops it when it spawns the player
+        (void)vise::game::Map(i).set_new_waypoint_at_coord(st.wx, st.wy, st.wz);
+    // Past midnight since the save: the same hour now would be a day later, so the clock stays.
+    const auto now = world.clock_time();
+    const bool same_day = now.hours * 60 + now.minutes + 720 >= st.clock_h * 60 + st.clock_m;
+    if (cfg.time && same_day && st.clock_h >= 0 && st.clock_h < 24 && st.clock_m >= 0 && st.clock_m < 60)
         world.set_clock_time(st.clock_h, st.clock_m, st.clock_s >= 0 && st.clock_s < 60 ? st.clock_s : 0);
-    if ((st.flags & kHasWeather) && st.weather_next != 0)
+    if (cfg.weather && (st.flags & kHasWeather) && st.weather_next != 0)
         world.set_curr_weather_state(st.weather_prev, st.weather_next, st.weather_blend, false);
 }
 
-void finish_vehicle(NativeHandle h, const State& st)
+// Lets go of what hold_tick froze.
+void release_hold()
+{
+    if (!g.held)
+        return;
+    g.held = false;
+    const auto i = inv();
+    const auto ped = vise::game::Player::local(i).ped();
+    if (ped.valid() && ped.exists())
+        ped.freeze_entity_position(false);
+    const vise::game::Vehicle veh(i, g.veh);
+    if (veh.valid() && veh.exists())
+        veh.freeze_entity_position(false);
+}
+
+// The player's own vehicles carry ids from the game's item catalogue; the ids of the others are made up as
+// the player takes them. Only asked when the two vehicle switches differ.
+bool personal_vehicle(uint32_t veh_id)
+{
+    return veh_id != 0u && inv().call<bool>(N::ITEMDATABASE::_ITEMDATABASE_IS_KEY_VALID, veh_id, int32_t{0});
+}
+
+// Who puts the saved vehicle back: nobody (its switch is off), the game, or the mod by making a new one.
+enum class Source { none, game, mod };
+
+Source vehicle_source(const State& st)
+{
+    if (!(st.flags & kHasVehicle) || st.veh_model == 0)
+        return Source::none;
+    if (cfg.personal_vehicles) // the game brings back what it was told to keep
+        return Source::game;
+    return cfg.stolen_vehicles && !personal_vehicle(st.veh_id) ? Source::mod : Source::none;
+}
+
+// Whether the player is to be put into the vehicle. A save made in flight always seats: there is nowhere
+// else to stand.
+bool seat_player(const State& st)
+{
+    return (st.flags & kInVehicle) != 0u && (cfg.sit_in_vehicle || (st.flags & kAirborne) != 0u);
+}
+
+// `created`: by this mod. A vehicle the game brought back itself is complete unless the player sat in it.
+void finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
 {
     const auto i = inv();
-    vise::game::Vehicle veh(i, h);
-    veh.set_heading_rad(st.vheading);
-    veh.set_on_ground_properly();
-    if (st.veh_body >= 0.0f && st.veh_body <= 1.0f)
+    const vise::game::Vehicle veh(i, h);
+    const bool inside = (st.flags & kInVehicle) != 0u;
+    if (!inside && !created)
+        return;
+    release_hold();
+    const bool air = (st.flags & kAirborne) != 0u;
+    const bool ground = stands_on_ground(st.veh_model);
+    if (air || created || dist > 2.0f) {
+        (void)veh.set_coords_and_heading(Vec3{st.vx, st.vy, ground ? st.vz + 0.3f : st.vz}, st.vheading);
+        if (ground)
+            veh.set_on_ground_properly();
+        else if (st.version >= 2u)
+            veh.set_rotation_rad(Vec3{st.rx, st.ry, st.rz});
+    }
+    if (!cfg.vehicle_damage)
+        (void)veh.repair();
+    if (cfg.vehicle_damage && st.veh_body >= 0.0f && st.veh_body <= 1.0f)
         veh.set_body_health(st.veh_body);
-    if (st.veh_engine >= 0.0f && st.veh_engine <= 1.0f)
+    if (cfg.vehicle_damage && st.veh_engine >= 0.0f && st.veh_engine <= 1.0f)
         veh.set_engine_health(st.veh_engine);
+    if (cfg.vehicle_damage && st.veh_tank >= 0.0f && st.veh_tank <= 1.0f)
+        veh.set_petrol_tank_health(st.veh_tank);
     if (st.veh_petrol >= 0.0f && st.veh_petrol <= 1.0f)
         veh.set_petrol_level_fraction(st.veh_petrol);
-    if (st.flags & kInVehicle)
-        veh.warp_ped_into(vise::game::Player::local(i).ped().handle(), st.seat);
+    if (st.veh_dirt >= 0.0f && st.veh_dirt <= 1.0f)
+        veh.set_dirt_level(st.veh_dirt);
+    for (int32_t t = 0; t < vise::game::Vehicle::kScriptTyreCount; ++t)
+        if (cfg.vehicle_damage && (st.veh_tyres & (1u << t)) && !i.call<bool>(N::VEHICLE::IS_VEHICLE_TYRE_BURST, h, t, false))
+            (void)i.invoke_void(N::VEHICLE::SET_VEHICLE_TYRE_BURST, h, t, false, 1000.0f);
+    if (!inside)
+        return;
+    if (!seat_player(st)) {
+        // The player is where the seat was: step aside, to the left of the vehicle.
+        const auto ped = vise::game::Player::local(i).ped();
+        constexpr float kAside = 2.5f;
+        (void)ped.set_coords_and_heading(Vec3{st.vx - kAside * std::cos(st.vheading), st.vy - kAside * std::sin(st.vheading), st.pz},
+                                         st.heading);
+        return;
+    }
+    veh.warp_ped_into(vise::game::Player::local(i).ped().handle(), st.seat);
+    if (st.flags & kEngineOn)
+        veh.set_engine_on(true);
+    if (air) {
+        if (i.call<bool>(N::VEHICLE::IS_THIS_MODEL_A_HELI, st.veh_model))
+            (void)i.invoke_void(N::VEHICLE::SET_HELI_BLADES_FULL_SPEED, h);
+        veh.set_velocity(Vec3{st.vel_x, st.vel_y, st.vel_z});
+    }
+}
+
+// restore_vehicle_damage=0: repairs what the game brings back from the save, each vehicle once, so that
+// damage taken afterwards stays.
+void repair_tick()
+{
+    if (cfg.vehicle_damage)
+        return;
+    if (const uint32_t epoch = g_load_epoch.load(); epoch != g.repair_epoch) { // another load
+        g.repair_epoch = epoch;
+        g.repair_cursor = g_stamp_mark.load();
+        g.repaired_count = 0;
+        g.repair_armed = false;
+    }
+    const uint32_t head = g_stamp_head.load();
+    if (!g.repair_armed || g.repair_cursor == head)
+        return;
+    if (head - g.repair_cursor > kStampCap)
+        g.repair_cursor = head - kStampCap;
+    const auto i = inv();
+    const auto player = vise::game::Player::local(i);
+    for (; g.repair_cursor != head; ++g.repair_cursor) {
+        const Stamped& e = g_stamp[g.repair_cursor % kStampCap];
+        bool seen = false;
+        for (uint32_t k = 0; k < g.repaired_count && !seen; ++k)
+            seen = g.repaired[k] == e.id;
+        if (seen || g.repaired_count >= 64u)
+            continue;
+        g.repaired[g.repaired_count++] = e.id;
+        NativeHandle h{};
+        h.lo = e.lo;
+        h.hi = e.hi;
+        const vise::game::Vehicle veh(i, h);
+        // One the player is getting into did not come from the save: they have just taken it.
+        if (!veh.valid() || !veh.exists() || player.current_vehicle(true).handle() == h)
+            continue;
+        (void)veh.repair();
+        logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X repaired (restore_vehicle_damage=0)", e.id);
+    }
+}
+
+// Saved in the air or on the water: until the vehicle is there to sit in, the player must not fall or swim
+// off, nor the aircraft drop. Frozen only while the restore runs; every way out of it lets go.
+void hold_tick(double dt)
+{
+    const State& st = g.pending;
+    if (g.phase == Phase::idle || g.phase == Phase::done) {
+        release_hold();
+        return;
+    }
+    if (!seat_player(st) || !(st.flags & (kAirborne | kOnWater)) || !s.enabled.load() || !s.armed_ms.load() ||
+        s.blocked.load() == s.blocked_at_arm.load() || vehicle_source(st) == Source::none)
+        return;
+    const auto i = inv();
+    const auto ped = vise::game::Player::local(i).ped();
+    if (!ped.valid() || !ped.exists())
+        return;
+    const Vec3 p = ped.coords();
+    const float dx = p.x - st.px, dy = p.y - st.py;
+    if (dx * dx + dy * dy > 15.0f * 15.0f)
+        return; // not placed yet
+    ped.freeze_entity_position(true);
+    g.held = true;
+    if (!(st.flags & kAirborne))
+        return;
+    g.hold_search_left -= dt;
+    if (!g.veh.valid() && g.hold_search_left <= 0.0) {
+        g.hold_search_left = 0.25;
+        g.veh = find_vehicle(st);
+        if (g.veh.valid())
+            (void)vise::game::Vehicle(i, g.veh).set_coords_and_heading(Vec3{st.vx, st.vy, st.vz}, st.vheading);
+    }
+    const vise::game::Vehicle veh(i, g.veh);
+    if (veh.valid() && veh.exists())
+        veh.freeze_entity_position(true);
 }
 
 void restore_tick(double dt)
@@ -830,6 +1418,7 @@ void restore_tick(double dt)
             g.phase = Phase::done;
             return;
         }
+        g.repair_armed = true; // this load is the mod's
         g.phase = Phase::settle;
         g.timer = 0.0;
         return;
@@ -837,7 +1426,7 @@ void restore_tick(double dt)
     case Phase::settle:
         if (g.timer < 1.0)
             return;
-        {
+        if (!g.held) {
             // Safety net: the game must have kept the player where the save was made. If it put them
             // elsewhere anyway (e.g. its own home spawn), move them to the exact saved spot.
             const auto ped = vise::game::Player::local(i).ped();
@@ -853,33 +1442,55 @@ void restore_tick(double dt)
             }
         }
         restore_ped(st);
-        logf(VISE_LOG_INFO, "load where saved: restored facing, health %d, weapon 0x%08X, time %02d:%02d",
-             st.health, st.weapon, st.clock_h, st.clock_m);
-        if (!(st.flags & kHasVehicle) || st.veh_model == 0) {
+        logf(VISE_LOG_INFO, "load where saved: restored the saved state (health %d, boosts %u, weapon 0x%08X, time %02d:%02d)",
+             st.health, st.boosts, st.weapon, st.clock_h, st.clock_m);
+        if (st.flags & kHasVehicle)
+            logf(VISE_LOG_INFO, "load where saved: saved vehicle id 0x%08X (%s), player %s", st.veh_id,
+                 personal_vehicle(st.veh_id) ? "your own" : "not your own", (st.flags & kInVehicle) ? "in it" : "near it");
+        if (vehicle_source(st) == Source::none) {
             g.phase = Phase::done;
             return;
         }
-        g.veh_target = Vec3{st.vx, st.vy, st.vz};
-        // The game brings the player's own vehicle back near the spawn (parking spot). Use that very
-        // vehicle - it carries its own inventory (stowed long guns, items) - and drive it back into
-        // place; make a new one only when none is around.
-        {
-            float d = 0.0f;
-            if (const auto h = find_vehicle(st.veh_model, g.veh_target, 300.0f, &d); h.valid()) {
-                if (d > 2.0f)
-                    vise::game::Vehicle(i, h).set_coords_and_heading(Vec3{st.vx, st.vy, st.vz + 0.3f}, st.vheading);
-                finish_vehicle(h, st);
-                logf(VISE_LOG_INFO, "load where saved: the vehicle (%s) is back in place%s",
-                     d > 2.0f ? "found nearby, moved" : "already there",
-                     (st.flags & kInVehicle) ? ", player in it" : "");
-                g.phase = Phase::done;
-                return;
-            }
+        g.phase = Phase::vehicle_wait;
+        g.timer = 0.0;
+        g.search_left = 0.0;
+        return;
+    case Phase::vehicle_wait: {
+        // The game's vehicle script brings the saved vehicle back itself, with its own inventory, paint and
+        // tuning. Wait for it; make a new one only when the game does not keep that vehicle.
+        g.search_left -= dt;
+        if (g.search_left > 0.0)
+            return;
+        g.search_left = 0.25;
+        // With personal vehicles off the game drops a stolen one, so there is no id to look for.
+        const bool from_game = vehicle_source(st) == Source::game;
+        State wanted = st;
+        if (!from_game)
+            wanted.veh_id = 0;
+        float d = 0.0f;
+        if (const auto h = find_vehicle(wanted, &d); h.valid()) {
+            g.veh = h;
+            finish_vehicle(h, st, d, !from_game);
+            logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X is back, %.1f m from its saved place%s", st.veh_id, d,
+                 seat_player(st) ? ", player in it" : "");
+            g.phase = Phase::done;
+            return;
+        }
+        if (g.timer < (wanted.veh_id ? 8.0 : 2.0))
+            return;
+        // A new one is made only for what the settings keep: a stolen vehicle when stolen ones are on.
+        if (from_game && (!cfg.stolen_vehicles || (st.veh_id && !(st.flags & kInVehicle)))) {
+            logf(cfg.stolen_vehicles ? VISE_LOG_WARN : VISE_LOG_INFO,
+                 "load where saved: the game did not bring vehicle 0x%08X back%s", st.veh_id,
+                 cfg.stolen_vehicles ? "" : " (keep_stolen_vehicles=0 drops the ones that are not yours)");
+            g.phase = Phase::done;
+            return;
         }
         (void)i.invoke_void(N::STREAMING::REQUEST_MODEL, st.veh_model);
         g.phase = Phase::vehicle_model;
         g.timer = 0.0;
         return;
+    }
     case Phase::vehicle_model: {
         if (i.call<bool>(N::STREAMING::HAS_MODEL_LOADED, st.veh_model)) {
             g.phase = Phase::vehicle_create;
@@ -892,7 +1503,7 @@ void restore_tick(double dt)
         return;
     }
     case Phase::vehicle_create: {
-        const Vec3 at{st.vx, st.vy, st.vz + 0.5f};
+        const Vec3 at{st.vx, st.vy, stands_on_ground(st.veh_model) ? st.vz + 0.5f : st.vz};
         const auto r = i.try_call<int32_t>(kCreateVehicle, st.veh_model, at, st.vheading);
         if (!r.has_value() || *r < 0 || g.timer > 5.0) {
             logf(VISE_LOG_WARN, "load where saved: the game did not take the vehicle request; no vehicle");
@@ -905,11 +1516,15 @@ void restore_tick(double dt)
         return; // 0: the queue is busy, ask again next tick
     }
     case Phase::vehicle_find: {
-        if (const auto h = find_vehicle(st.veh_model, g.veh_target, 8.0f); h.valid()) {
-            finish_vehicle(h, st);
+        State made = st;
+        made.veh_id = 0; // the new one has no id
+        float d = 0.0f;
+        if (const auto h = find_vehicle(made, &d); h.valid()) {
+            g.veh = h;
+            finish_vehicle(h, st, d, true);
             (void)i.invoke_void(N::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED, st.veh_model);
-            logf(VISE_LOG_INFO, "load where saved: vehicle back in place%s",
-                 (st.flags & kInVehicle) ? ", player in it" : "");
+            logf(VISE_LOG_INFO, "load where saved: made a new vehicle in place of the saved one%s",
+                 seat_player(st) ? ", player in it" : "");
             g.phase = Phase::done;
         } else if (g.timer > 5.0) {
             logf(VISE_LOG_WARN, "load where saved: the vehicle did not appear");
@@ -935,7 +1550,10 @@ void VISE_CALL on_tick(void*, double dt)
     ui_setup();
     ui_poll();
     save_data_tick(dt);
+    hold_tick(dt);
+    repair_tick(); // before the restore seats the player
     restore_tick(dt);
+    boosts_tick();
     if (g.rearm_weapon) {
         g.rearm_left -= dt;
         if (!s.enabled.load() || !g.pending_valid || g.rearm_left <= 0.0 || !window_open()) {
@@ -985,6 +1603,13 @@ void VISE_CALL on_tick(void*, double dt)
             case 4:
                 logf(VISE_LOG_INFO, "load where saved: ev t=%llu remove-item(s) #%d inv=0x%08X skipped=%d", (unsigned long long)e.ms,
                      e.i0, e.u0, e.flag);
+                break;
+            case 5:
+                logf(VISE_LOG_INFO, "load where saved: ev t=%llu save callbacks, load kind %u: vehicles %s (script %s, %d of %u)",
+                     (unsigned long long)e.ms, e.u0,
+                     e.flag == 1 ? "AS SAVED" : e.flag == 2 ? "AS SAVED, stolen ones dropped" : "as the game does",
+                     e.u2 ? "known" : "unknown",
+                     e.i0, e.u1);
                 break;
             default:
                 break;
@@ -1041,7 +1666,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return st;
     if (g.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto st = vise::fill_info(info, "load-where-saved", "1.0.0", "Load Where Saved contributors"); st != VISE_OK)
+    if (const auto st = vise::fill_info(info, "load-where-saved", kModVersion, "Load Where Saved contributors"); st != VISE_OK)
         return st;
     g.host = api;
     load_config();
@@ -1069,10 +1694,43 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
              "load where saved: carried items cannot be kept on load: inventory hooks failed (remove-items: %s, remove-item: %s, slot-count: %s)",
              st_rm1 == VISE_OK ? "ok" : why(st_rm1), st_rm2 == VISE_OK ? "ok" : why(st_rm2),
              st_cnt == VISE_OK ? "ok" : why(st_cnt));
+    // Vehicles as saved. The one that acts comes last: without the other two it would find nothing to change.
+    vise_target_image_info_v1 image{};
+    image.size = sizeof image;
+    auto st_veh = api.target_image(&image);
+    g_image = st_veh == VISE_OK ? image.base_address : 0u;
+    if (st_veh == VISE_OK)
+        st_veh = api.register_hook(kRegStructRva, &on_reg_struct, &g.orig_reg_struct, &g.h_reg_struct, kRegStructStart);
+    if (st_veh == VISE_OK)
+        st_veh = api.register_hook(kRegCallbackRva, &on_reg_callback, &g.orig_reg_callback, &g.h_reg_callback, kRegCallbackStart);
+    if (st_veh == VISE_OK)
+        st_veh = api.register_hook(kRunCallbacksRva, &on_run_callbacks, &g_orig_run_callbacks, &g.h_run_callbacks, kRunCallbacksStart);
+    if (st_veh != VISE_OK)
+        logf(VISE_LOG_WARN, "load where saved: vehicles are left to the game: %s", why(st_veh));
+    if (!cfg.vehicle_damage) {
+        const auto st_decor = api.register_hook(kDecorSetIntRva, &on_decor_set_int, &g.orig_decor, &g.h_decor, kDecorSetIntStart);
+        if (st_decor != VISE_OK)
+            logf(VISE_LOG_WARN, "load where saved: only the vehicle you saved at can be repaired: %s", why(st_decor));
+    }
+    Handler* const boost[3] = {&on_boost<0>, &on_boost<1>, &on_boost<2>};
+    vise_status_t st_boost = VISE_OK;
+    for (int b = 0; b < 3 && st_boost == VISE_OK; ++b)
+        st_boost = api.register_hook(kBoostRva[b], boost[b], &g.orig_boost[b], &g.h_boost[b], kBoostStart);
+    if (st_boost == VISE_OK)
+        st_boost = api.register_hook(kConditionRva, &on_condition, &g.orig_condition, &g.h_condition, kConditionStart);
+    if (st_boost != VISE_OK)
+        logf(VISE_LOG_WARN, "load where saved: boosts are not kept: %s", why(st_boost));
     (void)api.register_tick(&on_tick, nullptr, &g.tick);
-    logf(VISE_LOG_INFO, "load where saved 1.0.0: ready (exact load %s, log_events %d, hooks: spawn ok, inventory %s)",
-         s.enabled.load() ? "on" : "off", g_log_events,
-         (st_rm1 == VISE_OK && st_rm2 == VISE_OK && st_cnt == VISE_OK) ? "ok" : "PARTIAL");
+    logf(VISE_LOG_INFO, "load where saved %s: ready (exact load %s, log_events %d, hooks: spawn ok, inventory %s, vehicles %s, boosts %s)",
+         kModVersion, s.enabled.load() ? "on" : "off", g_log_events,
+         (st_rm1 == VISE_OK && st_rm2 == VISE_OK && st_cnt == VISE_OK) ? "ok" : "PARTIAL",
+         st_veh == VISE_OK ? "ok" : "OFF", st_boost == VISE_OK ? "ok" : "OFF");
+    char off[400]{};
+    size_t len = 0;
+    for (const ConfigKey& k : kConfigKeys)
+        if (!*k.value && len < sizeof off)
+            len += static_cast<size_t>(std::snprintf(off + len, sizeof off - len, " %s", k.name));
+    logf(VISE_LOG_INFO, "load where saved: switched off in the ini:%s", len ? off : " nothing");
     return VISE_OK;
 }
 

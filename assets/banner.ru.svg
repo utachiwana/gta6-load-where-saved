@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="GTA VI Load Where Saved">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#12062b"/>
+      <stop offset="0.32" stop-color="#4a1580"/>
+      <stop offset="0.58" stop-color="#c72f9b"/>
+      <stop offset="0.80" stop-color="#ff6a5c"/>
+      <stop offset="1" stop-color="#ffb347"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff176"/>
+      <stop offset="0.5" stop-color="#ff9a5a"/>
+      <stop offset="1" stop-color="#ff2e88"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#ffd6f2"/>
+      <stop offset="1" stop-color="#ff7ad1"/>
+    </linearGradient>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a0b4d"/>
+      <stop offset="1" stop-color="#0c0320"/>
+    </linearGradient>
+    <mask id="stripes">
+      <rect width="1280" height="420" fill="#fff"/>
+      <rect x="0" y="262" width="1280" height="4" fill="#000"/>
+      <rect x="0" y="282" width="1280" height="6" fill="#000"/>
+      <rect x="0" y="302" width="1280" height="8" fill="#000"/>
+      <rect x="0" y="322" width="1280" height="10" fill="#000"/>
+    </mask>
+    <filter id="glow" x="-20%" y="-50%" width="140%" height="200%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft"><feGaussianBlur stdDeviation="14"/></filter>
+  </defs>
+
+  <rect width="1280" height="420" fill="url(#sky)"/>
+
+  <!-- stars -->
+  <g fill="#fff" opacity="0.8">
+    <circle cx="90" cy="40" r="1.6"/><circle cx="210" cy="86" r="1.2"/><circle cx="330" cy="30" r="1.8"/>
+    <circle cx="450" cy="70" r="1.2"/><circle cx="880" cy="36" r="1.6"/><circle cx="1010" cy="82" r="1.2"/>
+    <circle cx="1130" cy="28" r="1.8"/><circle cx="1220" cy="74" r="1.3"/><circle cx="760" cy="22" r="1.2"/>
+  </g>
+
+  <!-- sun -->
+  <circle cx="640" cy="262" r="150" fill="#ff4f9a" opacity="0.55" filter="url(#soft)"/>
+  <circle cx="640" cy="262" r="140" fill="url(#sun)" mask="url(#stripes)"/>
+
+  <!-- skyline -->
+  <g fill="#1d0843" opacity="0.95">
+    <rect x="300" y="268" width="34" height="70"/><rect x="338" y="246" width="28" height="92"/>
+    <rect x="370" y="276" width="40" height="62"/><rect x="414" y="256" width="24" height="82"/>
+    <rect x="842" y="262" width="30" height="76"/><rect x="876" y="240" width="26" height="98"/>
+    <rect x="906" y="272" width="42" height="66"/><rect x="952" y="252" width="28" height="86"/>
+  </g>
+
+  <!-- ground + grid -->
+  <rect x="0" y="332" width="1280" height="88" fill="url(#ground)"/>
+  <g stroke="#ff4fc3" stroke-width="1.6" opacity="0.85" filter="url(#glow)">
+    <line x1="0" y1="332" x2="1280" y2="332" stroke="#ffd1ef" stroke-width="2"/>
+    <line x1="0" y1="344" x2="1280" y2="344"/><line x1="0" y1="360" x2="1280" y2="360"/>
+    <line x1="0" y1="382" x2="1280" y2="382"/><line x1="0" y1="412" x2="1280" y2="412"/>
+    <line x1="640" y1="332" x2="640" y2="420"/>
+    <line x1="640" y1="332" x2="420" y2="420"/><line x1="640" y1="332" x2="200" y2="420"/>
+    <line x1="640" y1="332" x2="-20" y2="420"/><line x1="640" y1="332" x2="860" y2="420"/>
+    <line x1="640" y1="332" x2="1080" y2="420"/><line x1="640" y1="332" x2="1300" y2="420"/>
+  </g>
+
+  <!-- palms, left -->
+  <g fill="none" stroke="#10031f" stroke-linecap="round">
+    <path d="M118 420 C 122 340 116 270 150 196" stroke-width="9"/>
+    <path d="M60 420 C 66 360 62 320 40 262" stroke-width="7"/>
+  </g>
+  <g fill="#10031f">
+    <path d="M150 196 C 110 170 70 182 38 214 C 82 192 112 196 150 196 Z"/>
+    <path d="M150 196 C 134 156 150 118 186 98 C 168 134 160 162 150 196 Z"/>
+    <path d="M150 196 C 190 170 232 178 262 210 C 222 192 190 194 150 196 Z"/>
+    <path d="M150 196 C 108 196 78 224 70 262 C 94 230 120 210 150 196 Z"/>
+    <path d="M150 196 C 196 198 226 228 232 266 C 210 234 182 214 150 196 Z"/>
+    <path d="M40 262 C 14 244 -8 252 -24 276 C 4 262 22 260 40 262 Z"/>
+    <path d="M40 262 C 36 232 52 208 76 196 C 62 220 52 240 40 262 Z"/>
+    <path d="M40 262 C 66 244 92 250 108 272 C 84 262 62 260 40 262 Z"/>
+  </g>
+  <!-- palms, right -->
+  <g fill="none" stroke="#10031f" stroke-linecap="round">
+    <path d="M1162 420 C 1158 340 1164 270 1130 196" stroke-width="9"/>
+    <path d="M1220 420 C 1214 360 1218 320 1240 262" stroke-width="7"/>
+  </g>
+  <g fill="#10031f">
+    <path d="M1130 196 C 1170 170 1210 182 1242 214 C 1198 192 1168 196 1130 196 Z"/>
+    <path d="M1130 196 C 1146 156 1130 118 1094 98 C 1112 134 1120 162 1130 196 Z"/>
+    <path d="M1130 196 C 1090 170 1048 178 1018 210 C 1058 192 1090 194 1130 196 Z"/>
+    <path d="M1130 196 C 1172 196 1202 224 1210 262 C 1186 230 1160 210 1130 196 Z"/>
+    <path d="M1130 196 C 1084 198 1054 228 1048 266 C 1070 234 1098 214 1130 196 Z"/>
+    <path d="M1240 262 C 1266 244 1288 252 1304 276 C 1276 262 1258 260 1240 262 Z"/>
+    <path d="M1240 262 C 1244 232 1228 208 1204 196 C 1218 220 1228 240 1240 262 Z"/>
+    <path d="M1240 262 C 1214 244 1188 250 1172 272 C 1196 262 1218 260 1240 262 Z"/>
+  </g>
+
+  <!-- text -->
+  <text x="640" y="84" text-anchor="middle" font-family="'Arial Black','Segoe UI',Arial,sans-serif" font-weight="900"
+        font-size="26" letter-spacing="18" fill="#ffe3f6" opacity="0.95" filter="url(#glow)">GTA  VI</text>
+  <g transform="translate(640 196) skewX(-8)" filter="url(#glow)">
+    <text x="4" y="5" text-anchor="middle" font-family="'Arial Black',Impact,'Segoe UI',Arial,sans-serif" font-weight="900"
+          font-size="82" letter-spacing="3" fill="#3a0a63" opacity="0.85">LOAD WHERE SAVED</text>
+    <text x="0" y="0" text-anchor="middle" font-family="'Arial Black',Impact,'Segoe UI',Arial,sans-serif" font-weight="900"
+          font-size="82" letter-spacing="3" fill="url(#title)" stroke="#ff2e88" stroke-width="1.5">LOAD WHERE SAVED</text>
+  </g>
+  <text x="640" y="248" text-anchor="middle" font-family="'Segoe UI',Arial,sans-serif" font-weight="700"
+        font-size="22" letter-spacing="5" fill="#fff6d6">ГДЕ СОХРАНЕНИЕ, ТАМ И ЗАГРУЗКА</text>
+  <text x="640" y="382" text-anchor="middle" font-family="'Segoe UI',Arial,sans-serif" font-weight="700"
+        font-size="17" letter-spacing="4" fill="#ffd1ef" filter="url(#glow)">VISE PLUGIN  ·  VODKA  ·  BUILD 1.0.2.1</text>
+</svg>
