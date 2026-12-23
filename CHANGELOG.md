@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.2.0
+
+Outfit:
+- Clothes, masks, glasses, caps and the rest of what you wear are kept. The original game resets them on every load.
+  New switch `restore_outfit`.
+
+Vehicles:
+- Every vehicle the game keeps that is around you when you save (not only the last one) is put back exactly where
+  it stood, facing the same way and in the condition it was in. The original game parks them around you or at home.
+- This includes the vehicle you got out of before saving.
+
+Saves:
+- A save made in the first seconds after a load stores the current state.
+
+Doors:
+- If you saved indoors (in a shop, for example) and the way out is locked after the load, the mod opens it. This also
+  helps with saves made without the mod. New switch `unlock_exit_doors`.
+
+Performance:
+- Less work per frame: empty controller slots are checked once in 3 s, and fewer events are recorded between loads.
+
+For developers:
+- Two more save blocks, `load-where-saved-vehicles` and `load-where-saved-outfit`, written with the main one and
+  used only when all three belong to the same save. Saves made before 1.2.0 load as they did.
+- The outfit goes through VISE's outfit collection natives; vehicles are found by the game's own vehicle id.
+- Doors are unlocked with the request the game's scripts use, and only those of the interior the player is in.
+
 ## 1.1.0
 
 Vehicles:

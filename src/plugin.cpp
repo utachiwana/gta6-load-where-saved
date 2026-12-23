@@ -1,4 +1,4 @@
-// Load Where Saved 1.1.0 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
+// Load Where Saved 1.2.0 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
 //
 // With "Exact load" on, loading a story save puts the player back exactly as they were when the
 // save was made: same spot and facing, no respawn anim scene, same health, boosts, weapon in hand, time
@@ -42,6 +42,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -55,7 +56,7 @@ using vise::NativeHandle;
 using vise::Vec3;
 namespace N = vise::natives;
 
-constexpr char kModVersion[] = "1.1.0";
+constexpr char kModVersion[] = "1.2.0";
 
 // ---------------------------------------------------------------------------------------------
 // Game function hooks (byte-verified handlers of build 1.0.2.1)
@@ -134,7 +135,18 @@ constexpr uint64_t kDestroyItemset = N::ITEMSETS::DESTROY_ITEMSET;         // se
 constexpr uint64_t kItemsetSize = N::ITEMSETS::GET_ITEMSET_SIZE;           // set->i32
 constexpr uint64_t kItemsetItem = N::ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET; // i32,set->item
 constexpr uint64_t kVehicleFromItem = N::MISC::_GET_VEHICLE_FROM_INDEXED_ITEM; // item->h
-constexpr int32_t kEntityTypeVehicle = 2;
+constexpr uint64_t kObjectFromItem = N::MISC::_GET_OBJECT_FROM_INDEXED_ITEM;   // item->h
+constexpr int32_t kEntityTypeVehicle = 2, kEntityTypeObject = 3;
+// Two functions of the engine that tell whether a door object has a key. _GET_DOOR_FROM_ENTITY crashes the game
+// on one that has none, so it is only called after them.
+constexpr uint64_t kEntityFromHandleRva = 0x0133BBD0u; // const NativeHandle* -> entity or null
+constexpr uint8_t kEntityFromHandleStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0xF6, 0xB6, 0x0F, 0xFF, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48};
+constexpr uint64_t kDoorKeyRva = 0x052CAC70u; // entity, uint64_t[2]: all zero = no key
+constexpr uint8_t kDoorKeyStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xF8, 0x11, 0x02, 0x8B, 0x81};
+// VISE's own natives for outfit collections (VISE docs, luau-cookbook "Dressing a Ped From an Outfit Collection"
+// and "Reading an Outfit Collection's Items"; tested there in game 1.0.2.1).
+constexpr uint64_t kOutfitItem = 0x564953454F434931ull; // VISE::_GET_OUTFIT_COLLECTION_ITEM i32,i32->u64
+constexpr uint64_t kOutfitLoad = 0x564953454F434C31ull; // VISE::_LOAD_OUTFIT_COLLECTION i32->b
 
 // ---------------------------------------------------------------------------------------------
 // Config: what exact load puts back besides the place (load-where-saved.ini), one switch per thing;
@@ -146,6 +158,7 @@ struct Config {
     bool vehicle_damage = true;    // 0 = kept vehicles come back repaired
     bool sit_in_vehicle = true;
     bool carried_items = true;
+    bool outfit = true;            // clothes, masks, glasses, caps
     bool health = true;
     bool armour = true;
     bool weapon_in_hand = true;
@@ -154,6 +167,7 @@ struct Config {
     bool waypoint = true;
     bool time = true;
     bool weather = true;
+    bool exit_doors = true;        // a save made indoors: the way out is unlocked; needs no mod state in the save
 };
 Config cfg;
 
@@ -168,6 +182,7 @@ const ConfigKey kConfigKeys[] = {
     {L"restore_vehicle_damage", "restore_vehicle_damage", &cfg.vehicle_damage},
     {L"sit_in_vehicle", "sit_in_vehicle", &cfg.sit_in_vehicle},
     {L"keep_carried_items", "keep_carried_items", &cfg.carried_items},
+    {L"restore_outfit", "restore_outfit", &cfg.outfit},
     {L"restore_health", "restore_health", &cfg.health},
     {L"restore_armour", "restore_armour", &cfg.armour},
     {L"restore_weapon_in_hand", "restore_weapon_in_hand", &cfg.weapon_in_hand},
@@ -178,6 +193,7 @@ const ConfigKey kConfigKeys[] = {
     {L"restore_waypoint", "restore_waypoint", &cfg.waypoint},
     {L"restore_time", "restore_time", &cfg.time},
     {L"restore_weather", "restore_weather", &cfg.weather},
+    {L"unlock_exit_doors", "unlock_exit_doors", &cfg.exit_doors},
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -262,6 +278,83 @@ bool state_ok(State& s, uint32_t size)
     }
     return true;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Two more blocks in the save, taken together with the main one: every vehicle the game keeps that exists around
+// the player (where it stands, what condition it is in) and what the player wears.
+
+constexpr char kVehBlobName[] = "load-where-saved-vehicles";
+constexpr char kOutfitBlobName[] = "load-where-saved-outfit";
+constexpr uint32_t kVehMagic = 0x3156574Cu;    // "LWV1"
+constexpr uint32_t kOutfitMagic = 0x314F574Cu; // "LWO1"
+constexpr uint16_t kExtraVersion = 1;
+constexpr uint32_t kMaxVehicles = 32, kMaxOutfitItems = 400;
+constexpr float kVehicleScanRadius = 1500.0f;
+constexpr int32_t kMaxScanItems = 1024; // of one search around the player
+
+#pragma pack(push, 1)
+struct VehRec {
+    uint32_t id; // kVehicleIdDecor
+    uint32_t flags; // bit 0: engine running
+    uint64_t model;
+    float x, y, z, heading;
+    float rx, ry, rz;
+    float body, engine, tank, petrol, dirt; // < 0 = unknown
+    uint32_t tyres;
+};
+struct ExtraHead {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t count;
+    uint32_t crc;   // crc32 of everything after this field, as far as the block is used
+    uint32_t stamp; // crc of the main block taken in the same save: the three belong together
+};
+struct VehBlob {
+    ExtraHead head;
+    VehRec rec[kMaxVehicles];
+};
+struct OutfitBlob {
+    ExtraHead head;
+    uint32_t character;
+    uint32_t reserved;
+    uint64_t item[kMaxOutfitItems]; // "<variant><item hash>" as the outfit collection natives take them
+};
+#pragma pack(pop)
+static_assert(sizeof(VehBlob) <= 4096 && sizeof(OutfitBlob) <= 4096, "a VISE save blob holds 4096 bytes");
+constexpr size_t kExtraCrcStart = offsetof(ExtraHead, crc) + sizeof(uint32_t);
+
+size_t veh_blob_used(uint32_t n) { return sizeof(ExtraHead) + n * sizeof(VehRec); }
+size_t outfit_blob_used(uint32_t n) { return offsetof(OutfitBlob, item) + n * sizeof(uint64_t); }
+
+template <class B>
+void seal_extra(B& b, uint32_t magic, size_t used, uint32_t stamp)
+{
+    b.head.magic = magic;
+    b.head.version = kExtraVersion;
+    b.head.stamp = stamp;
+    b.head.crc = crc32(reinterpret_cast<const uint8_t*>(&b) + kExtraCrcStart, used - kExtraCrcStart);
+}
+
+bool extra_ok(const ExtraHead& h, const void* b, uint32_t got, size_t used, uint32_t magic, uint32_t stamp)
+{
+    return h.magic == magic && h.version == kExtraVersion && got == used && h.stamp == stamp &&
+           h.crc == crc32(static_cast<const uint8_t*>(b) + kExtraCrcStart, used - kExtraCrcStart);
+}
+
+bool veh_blob_ok(const VehBlob& b, uint32_t got, uint32_t stamp)
+{
+    return b.head.count <= kMaxVehicles && extra_ok(b.head, &b, got, veh_blob_used(b.head.count), kVehMagic, stamp);
+}
+
+bool outfit_blob_ok(const OutfitBlob& b, uint32_t got, uint32_t stamp)
+{
+    return b.head.count <= kMaxOutfitItems &&
+           extra_ok(b.head, &b, got, outfit_blob_used(b.head.count), kOutfitMagic, stamp);
+}
+
+VehBlob g_veh_pending{};
+OutfitBlob g_out_pending{};
+bool g_veh_valid = false, g_out_valid = false;
 
 // ---------------------------------------------------------------------------------------------
 // Plugin state
@@ -627,7 +720,8 @@ void on_find_spawn(NativeCtx* ctx)
     uint32_t ped = 0;
     if (!load_query(ctx, &reason, &cx, &cy, &cz, &ped)) {
         g.orig_find(ctx);
-        ev_push(2, static_cast<uint8_t>(reason), ctx->result ? static_cast<int32_t>(*ctx->result) : -1, ped, 0, 0, cx, cy, cz);
+        if (reason != 2 || s.loading.load() != 0) // the game asks for other peds all the time
+            ev_push(2, static_cast<uint8_t>(reason), ctx->result ? static_cast<int32_t>(*ctx->result) : -1, ped, 0, 0, cx, cy, cz);
         return;
     }
     *ctx->result = 0; // no prepared spawn point: the game keeps the player in place, no scene
@@ -678,11 +772,14 @@ void on_slot_count(NativeCtx* ctx)
     g_hidden_counts.fetch_add(1);
 }
 
+// Removals are only worth a log line while a save loads; the game makes them all the time.
+bool log_removals(uint32_t inv_id) { return is_player_inv(inv_id) && (s.loading.load() != 0 || window_open()); }
+
 void on_remove_items(NativeCtx* ctx)
 {
     const bool mine = ctx && ctx->arg_count == 2 && ctx->args && ctx->result;
     const bool keep = mine && stash_phase(static_cast<uint32_t>(ctx->args[0]));
-    if (mine && is_player_inv(static_cast<uint32_t>(ctx->args[0])))
+    if (mine && log_removals(static_cast<uint32_t>(ctx->args[0])))
         ev_push(4, keep ? 1 : 0, 1, static_cast<uint32_t>(ctx->args[0]), 0, 0, 0, 0, 0);
     if (!keep) {
         g.orig_rm1(ctx);
@@ -696,7 +793,7 @@ void on_remove_item(NativeCtx* ctx)
 {
     const bool mine = ctx && ctx->arg_count == 2 && ctx->args && ctx->result;
     const bool keep = mine && stash_phase(static_cast<uint32_t>(ctx->args[0]));
-    if (mine && is_player_inv(static_cast<uint32_t>(ctx->args[0])))
+    if (mine && log_removals(static_cast<uint32_t>(ctx->args[0])))
         ev_push(4, keep ? 1 : 0, 2, static_cast<uint32_t>(ctx->args[0]), 0, 0, 0, 0, 0);
     if (!keep) {
         g.orig_rm2(ctx);
@@ -791,9 +888,11 @@ bool mission_active()
 
 uint32_t vehicle_id(NativeHandle h)
 {
+    static bool registered = false; // it stays registered once the game has done it
     const auto i = inv();
-    if (!i.call<bool>(N::DECORATOR::DECOR_IS_REGISTERED_AS_TYPE, kVehicleIdDecor, int32_t{3}) ||
-        !i.call<bool>(N::DECORATOR::DECOR_EXIST_ON, h, kVehicleIdDecor))
+    if (!registered)
+        registered = i.call<bool>(N::DECORATOR::DECOR_IS_REGISTERED_AS_TYPE, kVehicleIdDecor, int32_t{3});
+    if (!registered || !i.call<bool>(N::DECORATOR::DECOR_EXIST_ON, h, kVehicleIdDecor))
         return 0;
     return static_cast<uint32_t>(i.call<int32_t>(N::DECORATOR::DECOR_GET_INT, h, kVehicleIdDecor));
 }
@@ -921,7 +1020,7 @@ NativeHandle find_vehicle(const State& st, float* dist = nullptr)
 {
     const auto i = inv();
     const Vec3 at{st.vx, st.vy, st.vz};
-    const float radius = st.veh_id ? 300.0f : 8.0f;
+    const float radius = st.veh_id ? 800.0f : 8.0f; // the game may park its own vehicle far from where it stood
     const auto set = i.try_call<uint64_t>(kCreateItemset, true);
     if (!set.has_value() || *set == 0)
         return {};
@@ -929,7 +1028,7 @@ NativeHandle find_vehicle(const State& st, float* dist = nullptr)
     float best = radius * radius * 4.0f;
     const int32_t n = i.call<int32_t>(kEntitiesNearPoint, at, radius, *set, kEntityTypeVehicle);
     const int32_t size = n > 0 ? i.call<int32_t>(kItemsetSize, *set) : 0;
-    for (int32_t k = 0; k < size && k < 256; ++k) {
+    for (int32_t k = 0; k < size && k < kMaxScanItems; ++k) {
         const uint64_t item = i.call<uint64_t>(kItemsetItem, k, *set);
         const NativeHandle h = i.call<NativeHandle>(kVehicleFromItem, item);
         if (!h.valid())
@@ -950,6 +1049,120 @@ NativeHandle find_vehicle(const State& st, float* dist = nullptr)
     return found;
 }
 
+// Every vehicle the game keeps (it stamps its id on them) that exists around `from`, the nearest first, up to the
+// block's limit. The one the main block holds is among them. Returns how many went into `b`.
+uint32_t capture_vehicles(VehBlob& b, const Vec3& from)
+{
+    struct Found {
+        float d2;
+        VehRec r;
+    };
+    constexpr uint32_t kMaxFound = 256;
+    static Found found[kMaxFound];
+    uint32_t n_found = 0;
+    const auto i = inv();
+    const auto set = i.try_call<uint64_t>(kCreateItemset, true);
+    if (!set.has_value() || *set == 0)
+        return 0;
+    const int32_t n = i.call<int32_t>(kEntitiesNearPoint, from, kVehicleScanRadius, *set, kEntityTypeVehicle);
+    const int32_t size = n > 0 ? i.call<int32_t>(kItemsetSize, *set) : 0;
+    for (int32_t k = 0; k < size && k < kMaxScanItems && n_found < kMaxFound; ++k) {
+        const uint64_t item = i.call<uint64_t>(kItemsetItem, k, *set);
+        const NativeHandle h = i.call<NativeHandle>(kVehicleFromItem, item);
+        if (!h.valid())
+            continue;
+        const uint32_t id = vehicle_id(h);
+        if (id == 0u)
+            continue;
+        const vise::game::Vehicle v(i, h);
+        if (!v.exists())
+            continue;
+        Found& f = found[n_found];
+        std::memset(&f, 0, sizeof f);
+        VehRec& r = f.r;
+        r.id = id;
+        r.model = v.model_hash();
+        const Vec3 p = v.coords(), rot = v.rotation_rad();
+        r.x = p.x;
+        r.y = p.y;
+        r.z = p.z;
+        r.heading = v.heading_rad();
+        r.rx = rot.x;
+        r.ry = rot.y;
+        r.rz = rot.z;
+        r.body = v.body_health();
+        r.engine = v.engine_health();
+        r.tank = v.petrol_tank_health();
+        const auto ps = v.petrol_capacity_and_level();
+        r.petrol = ps && ps->capacity > 0.0f ? ps->level / ps->capacity : -1.0f;
+        r.dirt = i.call<float>(N::VEHICLE::GET_VEHICLE_DIRT_LEVEL, h);
+        for (int32_t t = 0; t < vise::game::Vehicle::kScriptTyreCount; ++t)
+            if (i.call<bool>(N::VEHICLE::IS_VEHICLE_TYRE_BURST, h, t, false))
+                r.tyres |= 1u << t;
+        if (i.call<bool>(N::VEHICLE::GET_IS_VEHICLE_ENGINE_RUNNING, h))
+            r.flags |= 1u;
+        const float dx = p.x - from.x, dy = p.y - from.y;
+        f.d2 = dx * dx + dy * dy;
+        if (std::isfinite(f.d2) && std::isfinite(p.z))
+            ++n_found;
+    }
+    (void)i.invoke_void(kDestroyItemset, *set);
+    std::sort(found, found + n_found, [](const Found& a, const Found& c) { return a.d2 < c.d2; });
+    const uint32_t count = n_found < kMaxVehicles ? n_found : kMaxVehicles;
+    for (uint32_t k = 0; k < count; ++k)
+        b.rec[k] = found[k].r;
+    return count;
+}
+
+// What `ped` wears, as the items of an outfit collection; UINT32_MAX when it cannot be read (or does not fit).
+uint32_t read_outfit_items(NativeHandle ped, uint64_t* out, uint32_t cap)
+{
+    const auto i = inv();
+    const auto coll = i.try_call<int32_t>(N::MISC::_REQUEST_OUTFIT_COLLECTION);
+    if (!coll.has_value())
+        return UINT32_MAX;
+    uint32_t n = 0;
+    const bool copied = i.try_call<bool>(N::MISC::_COPY_PED_OUTFIT_TO_COLLECTION, ped, *coll).value_or(false);
+    if (copied) {
+        for (; n < cap; ++n) {
+            const auto it = i.try_call<uint64_t>(kOutfitItem, *coll, static_cast<int32_t>(n));
+            if (!it.has_value() || *it == 0u)
+                break;
+            out[n] = *it;
+        }
+    }
+    (void)i.invoke_void(N::MISC::_RELEASE_OUTFIT_COLLECTION, *coll);
+    return copied && n < cap ? n : UINT32_MAX;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is still being put back after a load (extras_tick and outfit_tick do it)
+
+struct ExtraVehicles {
+    bool active = false;
+    double left = 0.0, next = 0.0;
+    bool done[kMaxVehicles]{};
+    uint8_t moves[kMaxVehicles]{};
+    uint8_t in_place[kMaxVehicles]{}; // passes in a row it was seen standing where it was saved
+    uint32_t moved = 0, far_away = 0;
+};
+ExtraVehicles g_xv;
+constexpr double kExtraVehiclesWindow = 20.0; // seconds after the load the game may still be placing vehicles
+constexpr float kMoveRadius = 400.0f; // farther than this from the player the ground is not there yet
+constexpr uint8_t kPassesInPlace = 10; // half a second each; after them the vehicle is left alone
+constexpr uint8_t kMaxMoves = 4;
+
+enum class OutPhase { idle, wait, load, verify };
+struct OutfitRestore {
+    OutPhase ph = OutPhase::idle;
+    double t = 0.0;
+    int32_t coll = -1;
+    NativeHandle req{};
+    bool have_req = false;
+    int tries = 0;
+};
+OutfitRestore g_or;
+
 // ---------------------------------------------------------------------------------------------
 // Save data: read at each load, written for the next save
 
@@ -965,13 +1178,82 @@ bool pause_key_pressed()
             down = (GetAsyncKeyState(g.pause_keys[k]) & 0x8000) != 0;
         if (!down && g.xinput) {
             struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } xs{};
-            for (DWORD pad = 0; pad < 4 && !down; ++pad)
-                down = g.xinput(pad, &xs) == ERROR_SUCCESS && (xs.buttons & 0x0010u) != 0; // START
+            // Asking about an empty slot is slow: those take turns, so each is looked at once in 3 s.
+            static bool connected[4] = {true, true, true, true};
+            static DWORD turn = 0;
+            static uint64_t next_turn = 0;
+            DWORD probe = 4;
+            if (const uint64_t now = now_ms(); now >= next_turn) {
+                next_turn = now + 750u;
+                probe = turn;
+                turn = (turn + 1u) % 4u;
+            }
+            for (DWORD pad = 0; pad < 4 && !down; ++pad) {
+                if (!connected[pad] && pad != probe)
+                    continue;
+                connected[pad] = g.xinput(pad, &xs) == ERROR_SUCCESS;
+                down = connected[pad] && (xs.buttons & 0x0010u) != 0; // START
+            }
         }
     }
     const bool edge = down && !g.pause_was_down;
     g.pause_was_down = down;
     return edge;
+}
+
+// A save made while the vehicles are still being put back: those not in their place yet keep the record they were
+// loaded with, or the save would take the wrong place for the right one.
+void keep_unfinished_vehicles(VehBlob& b)
+{
+    if (!g_xv.active)
+        return;
+    for (uint32_t m = 0; m < g_veh_pending.head.count; ++m) {
+        if (g_xv.done[m] || g_xv.in_place[m])
+            continue;
+        const VehRec& r = g_veh_pending.rec[m];
+        uint32_t at = 0;
+        while (at < b.head.count && b.rec[at].id != r.id)
+            ++at;
+        if (at == kMaxVehicles)
+            continue; // full of nearer ones
+        b.rec[at] = r;
+        if (at == b.head.count)
+            ++b.head.count;
+    }
+}
+
+// The vehicles and the outfit go next to the main block; they are written only when the main block went in, and
+// carry its crc so that a load takes all three or none.
+void store_extras(const State& now)
+{
+    static VehBlob vb;
+    static OutfitBlob ob;
+    std::memset(&vb, 0, sizeof vb);
+    std::memset(&ob, 0, sizeof ob);
+    const auto i = inv();
+    const auto ped = vise::game::Player::local(i).ped();
+    if (cfg.personal_vehicles && ped.valid() && ped.exists()) {
+        vb.head.count = static_cast<uint16_t>(capture_vehicles(vb, ped.coords()));
+        keep_unfinished_vehicles(vb);
+    }
+    seal_extra(vb, kVehMagic, veh_blob_used(vb.head.count), now.crc);
+    (void)g.ui.save_data_set(g.ui.ctx, kVehBlobName, g.generation, reinterpret_cast<const char*>(&vb),
+                             static_cast<uint32_t>(veh_blob_used(vb.head.count)));
+    uint32_t items = 0;
+    if (cfg.outfit && g_or.ph != OutPhase::idle && now.character == g_out_pending.character) {
+        items = g_out_pending.head.count; // not on the player yet
+        std::memcpy(ob.item, g_out_pending.item, items * sizeof(uint64_t));
+    } else if (cfg.outfit && ped.valid() && ped.exists()) {
+        items = read_outfit_items(ped.handle(), ob.item, kMaxOutfitItems);
+        if (items == UINT32_MAX)
+            items = 0;
+    }
+    ob.head.count = static_cast<uint16_t>(items);
+    ob.character = now.character;
+    seal_extra(ob, kOutfitMagic, outfit_blob_used(items), now.crc);
+    (void)g.ui.save_data_set(g.ui.ctx, kOutfitBlobName, g.generation, reinterpret_cast<const char*>(&ob),
+                             static_cast<uint32_t>(outfit_blob_used(items)));
+    logf(VISE_LOG_INFO, "load where saved: saved %u vehicle(s) and %u outfit item(s)", vb.head.count, items);
 }
 
 // Takes the state now and makes it the payload the next save writes.
@@ -980,8 +1262,11 @@ bool store_state()
     State now{};
     if (!capture(now))
         return false;
-    return g.ui.save_data_set(g.ui.ctx, kBlobName, g.generation, reinterpret_cast<const char*>(&now),
-                              sizeof now) == VISE_OK;
+    if (g.ui.save_data_set(g.ui.ctx, kBlobName, g.generation, reinterpret_cast<const char*>(&now), sizeof now) !=
+        VISE_OK)
+        return false;
+    store_extras(now);
+    return true;
 }
 
 void bind_save_hooks()
@@ -1014,6 +1299,257 @@ void bind_save_hooks()
          g.hold ? "on" : "unavailable, every 2 s instead", g.pause_key_count, g.xinput ? " + controller Start" : "");
 }
 
+// ---------------------------------------------------------------------------------------------
+// After a load: the vehicles go back to where they stood, the outfit goes back on
+
+// The game puts the vehicles it keeps back by itself, but on its own idea of where (around the player, or at home).
+// Every vehicle of the block is looked for by its id for a while; one that stands elsewhere than saved is moved
+// to the saved place, in the saved condition. One that somebody drives is left alone. The vehicle of the main block
+// waits until the main restore is through with it.
+
+void outfit_release()
+{
+    if (g_or.coll >= 0)
+        (void)inv().invoke_void(N::MISC::_RELEASE_OUTFIT_COLLECTION, g_or.coll);
+    g_or.coll = -1;
+    g_or.have_req = false;
+}
+
+void extras_reset()
+{
+    g_xv = ExtraVehicles{};
+    outfit_release();
+    g_or = OutfitRestore{};
+    g_veh_valid = g_out_valid = false;
+}
+
+void extras_start()
+{
+    if (g_veh_valid && cfg.personal_vehicles && g_veh_pending.head.count) {
+        g_xv = ExtraVehicles{};
+        g_xv.active = true;
+        g_xv.left = kExtraVehiclesWindow;
+        g_xv.next = 0.5;
+        if (g.pending.flags & kAirborne) // its saved place is in the air: only the main restore can put it there
+            for (uint32_t m = 0; m < g_veh_pending.head.count; ++m)
+                if (g_veh_pending.rec[m].id == g.pending.veh_id)
+                    g_xv.done[m] = true;
+    }
+    if (g_out_valid && cfg.outfit && g_out_pending.head.count) {
+        g_or = OutfitRestore{};
+        g_or.ph = OutPhase::wait;
+    }
+}
+
+void place_vehicle(const vise::game::Vehicle& veh, const VehRec& r)
+{
+    const auto i = inv();
+    const bool ground = stands_on_ground(r.model);
+    (void)veh.set_coords_and_heading(Vec3{r.x, r.y, ground ? r.z + 0.3f : r.z}, r.heading);
+    if (ground)
+        veh.set_on_ground_properly();
+    else
+        veh.set_rotation_rad(Vec3{r.rx, r.ry, r.rz});
+    if (cfg.vehicle_damage) {
+        if (r.body >= 0.0f && r.body <= 1.0f)
+            veh.set_body_health(r.body);
+        if (r.engine >= 0.0f && r.engine <= 1.0f)
+            veh.set_engine_health(r.engine);
+        if (r.tank >= 0.0f && r.tank <= 1.0f)
+            veh.set_petrol_tank_health(r.tank);
+        for (int32_t t = 0; t < vise::game::Vehicle::kScriptTyreCount; ++t)
+            if ((r.tyres & (1u << t)) && !i.call<bool>(N::VEHICLE::IS_VEHICLE_TYRE_BURST, veh.handle(), t, false))
+                (void)i.invoke_void(N::VEHICLE::SET_VEHICLE_TYRE_BURST, veh.handle(), t, false, 1000.0f);
+    }
+    if (r.petrol >= 0.0f && r.petrol <= 1.0f)
+        veh.set_petrol_level_fraction(r.petrol);
+    if (r.dirt >= 0.0f && r.dirt <= 1.0f)
+        veh.set_dirt_level(r.dirt);
+}
+
+bool main_restore_busy() { return g.phase != Phase::idle && g.phase != Phase::done; }
+
+// Close enough to the saved place to be called the same; what stands on the ground must also face the same way.
+bool stands_as_saved(const vise::game::Vehicle& veh, const VehRec& r)
+{
+    const Vec3 p = veh.coords();
+    const float dx = p.x - r.x, dy = p.y - r.y;
+    if (dx * dx + dy * dy > 1.0f || std::fabs(p.z - r.z) > 2.0f)
+        return false;
+    constexpr float kTurn = 6.2831853f;
+    return !stands_on_ground(r.model) || std::fabs(std::remainder(veh.heading_rad() - r.heading, kTurn)) <= 0.15f;
+}
+
+void extras_tick(double dt)
+{
+    if (!g_xv.active)
+        return;
+    g_xv.left -= dt;
+    g_xv.next -= dt;
+    const bool last = g_xv.left <= 0.0;
+    if (g_xv.next > 0.0 && !last)
+        return;
+    g_xv.next = 0.5;
+    const auto i = inv();
+    const auto player = vise::game::Player::local(i);
+    const auto ped = player.ped();
+    if (ped.valid() && ped.exists()) {
+        const Vec3 me = ped.coords();
+        const auto set = i.try_call<uint64_t>(kCreateItemset, true);
+        if (set.has_value() && *set != 0) {
+            const int32_t n = i.call<int32_t>(kEntitiesNearPoint, me, kVehicleScanRadius, *set, kEntityTypeVehicle);
+            const int32_t size = n > 0 ? i.call<int32_t>(kItemsetSize, *set) : 0;
+            for (int32_t k = 0; k < size && k < kMaxScanItems; ++k) {
+                const NativeHandle h = i.call<NativeHandle>(kVehicleFromItem, i.call<uint64_t>(kItemsetItem, k, *set));
+                if (!h.valid())
+                    continue;
+                const uint32_t id = vehicle_id(h);
+                if (id == 0u || (id == g.pending.veh_id && main_restore_busy()))
+                    continue;
+                for (uint32_t m = 0; m < g_veh_pending.head.count; ++m) {
+                    const VehRec& r = g_veh_pending.rec[m];
+                    if (r.id != id || g_xv.done[m])
+                        continue;
+                    const vise::game::Vehicle veh(i, h);
+                    if (!veh.exists() || veh.model_hash() != r.model)
+                        break;
+                    // Vehicle::ped_in_seat of the SDK asks for the last ped in the seat, not the present one.
+                    if (player.current_vehicle(true).handle() == h ||
+                        i.call<NativeHandle>(N::VEHICLE::GET_PED_IN_VEHICLE_SEAT, h, int32_t{-1}).valid()) {
+                        g_xv.done[m] = true; // taken
+                        break;
+                    }
+                    if (veh.speed() > 2.0f)
+                        break; // still dropping to the ground: look again on the next pass
+                    if (stands_as_saved(veh, r)) {
+                        if (++g_xv.in_place[m] >= kPassesInPlace)
+                            g_xv.done[m] = true;
+                        break;
+                    }
+                    g_xv.in_place[m] = 0;
+                    if (g_xv.moves[m] >= kMaxMoves) {
+                        g_xv.done[m] = true; // something keeps it from standing there
+                        logf(VISE_LOG_WARN, "load where saved: vehicle 0x%08X does not stay in its saved place; left where it is", id);
+                        break;
+                    }
+                    const Vec3 p = veh.coords();
+                    const float dx = p.x - r.x, dy = p.y - r.y, dz = p.z - r.z;
+                    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    const float px = r.x - me.x, py = r.y - me.y;
+                    if (px * px + py * py > kMoveRadius * kMoveRadius) {
+                        g_xv.done[m] = true; // would fall through ground that is not loaded
+                        ++g_xv.far_away;
+                        break;
+                    }
+                    place_vehicle(veh, r);
+                    if (g_xv.moves[m]++ == 0u)
+                        ++g_xv.moved;
+                    logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X was %.1f m from its saved place; moved back", id, d);
+                    break;
+                }
+            }
+            (void)i.invoke_void(kDestroyItemset, *set);
+        }
+    }
+    if (last) {
+        g_xv.active = false;
+        logf(VISE_LOG_INFO, "load where saved: %u of %u saved vehicle(s) moved back to their place (%u too far to move)",
+             g_xv.moved, g_veh_pending.head.count, g_xv.far_away);
+    }
+}
+
+void outfit_tick(double dt)
+{
+    if (g_or.ph == OutPhase::idle)
+        return;
+    const auto i = inv();
+    const auto ped = vise::game::Player::local(i).ped();
+    if (!ped.valid() || !ped.exists())
+        return;
+    if (vise::game::Protagonist(i).get_character_hash() != g_out_pending.character) {
+        outfit_release();
+        g_or.ph = OutPhase::idle;
+        return;
+    }
+    g_or.t += dt;
+    switch (g_or.ph) {
+    case OutPhase::wait: {
+        if (g_or.t < 2.0) // the game dresses the player itself first
+            return;
+        const auto coll = i.try_call<int32_t>(N::MISC::_REQUEST_OUTFIT_COLLECTION);
+        if (!coll.has_value()) {
+            logf(VISE_LOG_WARN, "load where saved: no outfit collection; the outfit is left as the game made it");
+            g_or.ph = OutPhase::idle;
+            return;
+        }
+        g_or.coll = *coll;
+        uint32_t put = 0;
+        for (uint32_t k = 0; k < g_out_pending.head.count; ++k)
+            if (i.try_call<bool>(N::MISC::_INSERT_OUTFIT_COLLECTION_ITEM, g_or.coll, g_out_pending.item[k]).value_or(false))
+                ++put;
+        const bool taken = put != 0u && i.try_call<bool>(kOutfitLoad, g_or.coll).value_or(false);
+        if (!taken) {
+            logf(VISE_LOG_WARN, "load where saved: the outfit was not taken (%u of %u items accepted); left as the game made it",
+                 put, g_out_pending.head.count);
+            outfit_release();
+            g_or.ph = OutPhase::idle;
+            return;
+        }
+        if (put != g_out_pending.head.count)
+            logf(VISE_LOG_INFO, "load where saved: %u of %u outfit items are not available now and stay as they are", g_out_pending.head.count - put,
+                 g_out_pending.head.count);
+        g_or.ph = OutPhase::load;
+        g_or.t = 0.0;
+        return;
+    }
+    case OutPhase::load: {
+        if (!g_or.have_req) {
+            g_or.req = i.call<NativeHandle>(N::MISC::_GET_APPEARANCE_OF_OUTFIT_COLLECTION, g_or.coll);
+            g_or.have_req = true;
+        }
+        if (i.call<bool>(N::MISC::_HAS_OUTFIT_REQUEST_LOADED, g_or.req)) {
+            const bool ok = i.call<bool>(N::INVENTORY::_APPLY_INVENTORY_ITEM_TO_PED, ped.handle(), g_or.req, false);
+            outfit_release();
+            ++g_or.tries;
+            logf(VISE_LOG_INFO, "load where saved: outfit of %u item(s) put on (%s)", g_out_pending.head.count, ok ? "ok" : "refused");
+            g_or.ph = OutPhase::verify;
+            g_or.t = 0.0;
+        } else if (g_or.t > 8.0) {
+            logf(VISE_LOG_WARN, "load where saved: the outfit did not load in time; left as the game made it");
+            outfit_release();
+            g_or.ph = OutPhase::idle;
+        }
+        return;
+    }
+    case OutPhase::verify: {
+        if (g_or.t < 3.0)
+            return;
+        // The game may dress the player again after us: look once, and put the outfit on once more if it did.
+        static uint64_t now_items[kMaxOutfitItems], saved_items[kMaxOutfitItems];
+        const uint32_t n = read_outfit_items(ped.handle(), now_items, kMaxOutfitItems);
+        const uint32_t want = g_out_pending.head.count;
+        std::memcpy(saved_items, g_out_pending.item, want * sizeof(uint64_t));
+        std::sort(saved_items, saved_items + want);
+        bool same = n == want;
+        if (same) {
+            std::sort(now_items, now_items + n);
+            same = std::equal(now_items, now_items + n, saved_items);
+        }
+        if (same || n == UINT32_MAX || g_or.tries >= 2) {
+            logf(VISE_LOG_INFO, "load where saved: outfit %s", same ? "is as saved" : "differs from the saved one after the attempts");
+            g_or.ph = OutPhase::idle;
+            return;
+        }
+        logf(VISE_LOG_INFO, "load where saved: the game changed the outfit (%u items, saved %u); putting it on again", n, want);
+        g_or.ph = OutPhase::wait;
+        g_or.t = 2.0;
+        return;
+    }
+    default:
+        return;
+    }
+}
+
 void save_data_tick(double dt)
 {
     if (!g.ui_ok || !g.ui.save_data_get || !g.ui.save_data_set)
@@ -1037,6 +1573,27 @@ void save_data_tick(double dt)
         g.search_left = 0.0;
         g.hold_search_left = 0.0;
         g.own_boosts = 0; // they went with the old world
+        extras_reset();
+        {
+            // The two other blocks are asked for here, at the very first tick, as the main one is.
+            static VehBlob vb;
+            static OutfitBlob ob;
+            std::memset(&vb, 0, sizeof vb);
+            std::memset(&ob, 0, sizeof ob);
+            uint64_t g2 = 0;
+            uint32_t vsize = 0, osize = 0;
+            int32_t vpres = 0, opres = 0;
+            const bool vok = g.ui.save_data_get(g.ui.ctx, kVehBlobName, &g2, reinterpret_cast<char*>(&vb), sizeof vb,
+                                                &vsize, &vpres) == VISE_OK && vpres == 1;
+            const bool ook = g.ui.save_data_get(g.ui.ctx, kOutfitBlobName, &g2, reinterpret_cast<char*>(&ob),
+                                                sizeof ob, &osize, &opres) == VISE_OK && opres == 1;
+            g_veh_valid = g.pending_valid && vok && veh_blob_ok(vb, vsize, loaded.crc);
+            g_out_valid = g.pending_valid && ook && outfit_blob_ok(ob, osize, loaded.crc);
+            if (g_veh_valid)
+                g_veh_pending = vb;
+            if (g_out_valid)
+                g_out_pending = ob;
+        }
         g.timer = 0.0;
         g.capture_timer = -5.0; // let the load settle before the first capture
         logf(VISE_LOG_INFO, "load where saved: save loaded (generation %llu): %s",
@@ -1047,12 +1604,12 @@ void save_data_tick(double dt)
     }
     // The state goes into the payload only when a save is about to happen; the game writes the
     // payload with that save.
-    const bool restoring = g.phase != Phase::idle && g.phase != Phase::done; // keep the loaded state
-    const bool world_up = s.loading.load() != 1 && !call_bool(N::CAMERA::IS_SCREEN_FADED_OUT);
+    const bool restoring = main_restore_busy(); // keep the loaded state
+    const auto world_up = [] { return s.loading.load() != 1 && !call_bool(N::CAMERA::IS_SCREEN_FADED_OUT); };
 
     // Manual saves: the pause menu saves while the world is frozen, so the frame its key goes down
     // holds exactly what the save will hold.
-    if (pause_key_pressed() && world_up && !restoring) {
+    if (pause_key_pressed() && !restoring && world_up()) {
         if (store_state())
             logf(VISE_LOG_INFO, "load where saved: state taken as the pause menu opens");
     }
@@ -1068,7 +1625,7 @@ void save_data_tick(double dt)
             g.hold = nullptr;
             logf(VISE_LOG_WARN, "load where saved: VISE cannot hold game saves here; taking the state every 2 s");
         } else if (queued & 7u) {
-            if (!restoring && world_up && store_state())
+            if (!restoring && world_up() && store_state())
                 logf(VISE_LOG_INFO, "load where saved: state taken for the game's %s",
                      (queued & 4u) ? "autosave" : "story save");
             (void)g.hold(0u); // release: VISE replays the request on its next tick
@@ -1078,7 +1635,7 @@ void save_data_tick(double dt)
     }
     // Fallback without the save hold.
     g.capture_timer += dt;
-    if (g.capture_timer >= 2.0 && world_up && !restoring) {
+    if (g.capture_timer >= 2.0 && !restoring && world_up()) {
         g.capture_timer = 0.0;
         (void)store_state();
     }
@@ -1239,17 +1796,21 @@ bool seat_player(const State& st)
 }
 
 // `created`: by this mod. A vehicle the game brought back itself is complete unless the player sat in it.
-void finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
+// Returns whether the vehicle was moved.
+bool finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
 {
     const auto i = inv();
     const vise::game::Vehicle veh(i, h);
     const bool inside = (st.flags & kInVehicle) != 0u;
-    if (!inside && !created)
-        return;
+    // A vehicle the game brought back is complete, but it may have parked it somewhere other than where it stood
+    // when saved (its spot at home, or a place near the player): then it goes back to the saved place.
+    if (!inside && ((!created && dist <= 1.0f) || vise::game::Player::local(i).current_vehicle(true).handle() == h))
+        return false; // in its place, or the player has already got in
     release_hold();
     const bool air = (st.flags & kAirborne) != 0u;
     const bool ground = stands_on_ground(st.veh_model);
-    if (air || created || dist > 2.0f) {
+    const bool move = air || created || dist > 1.0f;
+    if (move) {
         (void)veh.set_coords_and_heading(Vec3{st.vx, st.vy, ground ? st.vz + 0.3f : st.vz}, st.vheading);
         if (ground)
             veh.set_on_ground_properly();
@@ -1272,14 +1833,14 @@ void finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
         if (cfg.vehicle_damage && (st.veh_tyres & (1u << t)) && !i.call<bool>(N::VEHICLE::IS_VEHICLE_TYRE_BURST, h, t, false))
             (void)i.invoke_void(N::VEHICLE::SET_VEHICLE_TYRE_BURST, h, t, false, 1000.0f);
     if (!inside)
-        return;
+        return move;
     if (!seat_player(st)) {
         // The player is where the seat was: step aside, to the left of the vehicle.
         const auto ped = vise::game::Player::local(i).ped();
         constexpr float kAside = 2.5f;
         (void)ped.set_coords_and_heading(Vec3{st.vx - kAside * std::cos(st.vheading), st.vy - kAside * std::sin(st.vheading), st.pz},
                                          st.heading);
-        return;
+        return move;
     }
     veh.warp_ped_into(vise::game::Player::local(i).ped().handle(), st.seat);
     if (st.flags & kEngineOn)
@@ -1289,6 +1850,7 @@ void finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
             (void)i.invoke_void(N::VEHICLE::SET_HELI_BLADES_FULL_SPEED, h);
         veh.set_velocity(Vec3{st.vel_x, st.vel_y, st.vel_z});
     }
+    return move;
 }
 
 // restore_vehicle_damage=0: repairs what the game brings back from the save, each vehicle once, so that
@@ -1442,6 +2004,7 @@ void restore_tick(double dt)
             }
         }
         restore_ped(st);
+        extras_start();
         logf(VISE_LOG_INFO, "load where saved: restored the saved state (health %d, boosts %u, weapon 0x%08X, time %02d:%02d)",
              st.health, st.boosts, st.weapon, st.clock_h, st.clock_m);
         if (st.flags & kHasVehicle)
@@ -1470,9 +2033,9 @@ void restore_tick(double dt)
         float d = 0.0f;
         if (const auto h = find_vehicle(wanted, &d); h.valid()) {
             g.veh = h;
-            finish_vehicle(h, st, d, !from_game);
-            logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X is back, %.1f m from its saved place%s", st.veh_id, d,
-                 seat_player(st) ? ", player in it" : "");
+            const bool moved = finish_vehicle(h, st, d, !from_game);
+            logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X is back, %.1f m from its saved place%s%s", st.veh_id, d,
+                 moved ? " (moved there)" : "", seat_player(st) ? ", player in it" : "");
             g.phase = Phase::done;
             return;
         }
@@ -1521,7 +2084,7 @@ void restore_tick(double dt)
         float d = 0.0f;
         if (const auto h = find_vehicle(made, &d); h.valid()) {
             g.veh = h;
-            finish_vehicle(h, st, d, true);
+            (void)finish_vehicle(h, st, d, true);
             (void)i.invoke_void(N::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED, st.veh_model);
             logf(VISE_LOG_INFO, "load where saved: made a new vehicle in place of the saved one%s",
                  seat_player(st) ? ", player in it" : "");
@@ -1536,6 +2099,285 @@ void restore_tick(double dt)
     default:
         return;
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A save made indoors: the doors that lead out are unlocked until the player has left
+//
+// After a load on the spot the exit of a shop can be locked with the player inside. Door flags live in layers;
+// _REQUEST_SET_DOOR_FLAGS (door, layer, mask, value, clear) writes to one of two that belong to scripts. Bit 0 is
+// the lock. The request the game's scripts make themselves comes first, the stronger layer only if that one
+// did not help.
+
+using EntityFromHandle = void*(const NativeHandle*);
+using DoorKey = void(void*, uint64_t*);
+EntityFromHandle* g_entity_from_handle = nullptr;
+DoorKey* g_door_key = nullptr;
+
+constexpr float kDoorRadius = 25.0f;
+constexpr uint32_t kMaxDoors = 24;
+constexpr int32_t kDoorLocked = 1, kDoorScriptUnlock = 0x01000001;
+constexpr uint64_t kSetDoorFlags = N::OBJECT::_REQUEST_SET_DOOR_FLAGS;     // u64,b,i32,i32,i32->
+constexpr uint64_t kClearDoorFlags = N::OBJECT::_CLEAR_DOOR_FLAGS_REQUEST; // u64,b->
+
+// Where a door leads, the best way out last.
+enum class DoorSide : uint8_t { inner, other_interior, street };
+enum class DoorAsk : uint8_t { none, normal, strong };
+
+struct Door {
+    uint64_t id;
+    uint64_t asked_ms;
+    DoorSide side;
+    DoorAsk ask;
+    bool nearby;   // found by the last search
+    bool opened; // seen unlocked after a request
+    bool normal_helped; // the normal request did it: the lock was not in the strong layer
+    bool failed; // reported as still locked
+};
+enum class DoorPhase { off, wait, inside };
+struct Doors {
+    DoorPhase ph = DoorPhase::off;
+    uint32_t epoch = 0; // of the last load looked at
+    double t = 0.0, next = 0.0, search_left = 0.0;
+    int32_t interior = 0;
+    int outside = 0; // checks in a row with the player outdoors
+    Vec3 at{};       // where the last search was made
+    Door door[kMaxDoors]{};
+    uint32_t count = 0;
+    uint32_t said = UINT32_MAX; // what the log was told last
+};
+Doors g_doors;
+
+bool bind_door_functions()
+{
+    if (!g_image || std::memcmp(reinterpret_cast<const void*>(g_image + kEntityFromHandleRva), kEntityFromHandleStart,
+                                sizeof kEntityFromHandleStart) != 0 ||
+        std::memcmp(reinterpret_cast<const void*>(g_image + kDoorKeyRva), kDoorKeyStart, sizeof kDoorKeyStart) != 0)
+        return false;
+    g_entity_from_handle = reinterpret_cast<EntityFromHandle*>(g_image + kEntityFromHandleRva);
+    g_door_key = reinterpret_cast<DoorKey*>(g_image + kDoorKeyRva);
+    return true;
+}
+
+// The id of the door `h` is, 0 when it is none.
+uint64_t door_id(NativeHandle h)
+{
+    const auto i = inv();
+    if (!i.call<bool>(N::OBJECT::_IS_PROP_A_DOOR, h))
+        return 0;
+    alignas(16) const NativeHandle handle = h;
+    void* const entity = g_entity_from_handle(&handle);
+    if (!entity)
+        return 0;
+    alignas(16) uint64_t key[2]{};
+    g_door_key(entity, key);
+    return key[0] ? i.call<uint64_t>(N::OBJECT::_GET_DOOR_FROM_ENTITY, h) : 0u;
+}
+
+// Lets go of every door. `lock_again`: a lock only the strong layer could open goes back to what it was; for that
+// the player must be outdoors.
+void doors_release(bool lock_again)
+{
+    const auto i = inv();
+    for (uint32_t k = 0; k < g_doors.count; ++k) {
+        const Door& d = g_doors.door[k];
+        if (d.ask == DoorAsk::none)
+            continue;
+        (void)i.invoke_void(kClearDoorFlags, d.id, false);
+        if (d.ask != DoorAsk::strong)
+            continue;
+        if (lock_again && !d.normal_helped)
+            (void)i.invoke_void(kSetDoorFlags, d.id, true, kDoorLocked, kDoorLocked, int32_t{0});
+        else
+            (void)i.invoke_void(kClearDoorFlags, d.id, true);
+    }
+    g_doors.count = 0;
+}
+
+void doors_end(bool lock_again, const char* reason)
+{
+    if (g_doors.ph == DoorPhase::inside)
+        logf(VISE_LOG_INFO, "load where saved: doors: done (%s)", reason);
+    doors_release(lock_again);
+    g_doors.ph = DoorPhase::off;
+}
+
+// Finds the doors around the player that belong to the interior they are in.
+void doors_search(const Vec3& me)
+{
+    const auto i = inv();
+    // Doors already asked for stay listed, near or not: their requests are to be taken back.
+    uint32_t kept = 0;
+    for (uint32_t k = 0; k < g_doors.count; ++k)
+        if (g_doors.door[k].ask != DoorAsk::none) {
+            g_doors.door[kept] = g_doors.door[k];
+            g_doors.door[kept++].nearby = false;
+        }
+    g_doors.count = kept;
+    const auto set = i.try_call<uint64_t>(kCreateItemset, true);
+    if (!set.has_value() || *set == 0)
+        return;
+    const int32_t n = i.call<int32_t>(kEntitiesNearPoint, me, kDoorRadius, *set, kEntityTypeObject);
+    const int32_t size = n > 0 ? i.call<int32_t>(kItemsetSize, *set) : 0;
+    for (int32_t k = 0; k < size && k < kMaxScanItems; ++k) {
+        const NativeHandle h = i.call<NativeHandle>(kObjectFromItem, i.call<uint64_t>(kItemsetItem, k, *set));
+        if (!h.valid())
+            continue;
+        const uint64_t id = door_id(h);
+        if (id == 0u)
+            continue;
+        const vise::game::Entity e(i, h);
+        const Vec3 p = e.coords();
+        const float a = e.heading_rad();
+        constexpr float kStep = 1.2f;
+        const float sx = -std::sin(a) * kStep, sy = std::cos(a) * kStep;
+        const int32_t front = i.call<int32_t>(N::INTERIOR::GET_INTERIOR_AT_COORDS, Vec3{p.x + sx, p.y + sy, p.z + 0.5f});
+        const int32_t back = i.call<int32_t>(N::INTERIOR::GET_INTERIOR_AT_COORDS, Vec3{p.x - sx, p.y - sy, p.z + 0.5f});
+        if (front != g_doors.interior && back != g_doors.interior)
+            continue; // a door of some other place
+        const int32_t beyond = front == g_doors.interior ? back : front;
+        const DoorSide side = beyond == 0                    ? DoorSide::street
+                              : beyond == g_doors.interior ? DoorSide::inner
+                                                             : DoorSide::other_interior;
+        uint32_t at = 0;
+        while (at < g_doors.count && g_doors.door[at].id != id)
+            ++at;
+        if (at == kMaxDoors)
+            continue;
+        if (at == g_doors.count) {
+            g_doors.door[at] = Door{};
+            g_doors.door[at].id = id;
+            ++g_doors.count;
+        }
+        g_doors.door[at].side = side;
+        g_doors.door[at].nearby = true;
+    }
+    (void)i.invoke_void(kDestroyItemset, *set);
+}
+
+void doors_unlock()
+{
+    const auto i = inv();
+    DoorSide best = DoorSide::inner;
+    for (uint32_t k = 0; k < g_doors.count; ++k)
+        if (g_doors.door[k].nearby && g_doors.door[k].side > best)
+            best = g_doors.door[k].side;
+    uint32_t exits = 0, locked = 0, nearby = 0;
+    const uint64_t now = now_ms();
+    for (uint32_t k = 0; k < g_doors.count; ++k) {
+        Door& d = g_doors.door[k];
+        nearby += d.nearby ? 1u : 0u;
+        if (!d.nearby || d.side != best)
+            continue;
+        ++exits;
+        const auto id = static_cast<unsigned long long>(d.id);
+        if (!i.call<bool>(N::OBJECT::_IS_LOCKED_DOOR, d.id)) {
+            if (d.ask != DoorAsk::none && !d.opened)
+                logf(VISE_LOG_INFO, "load where saved: doors: 0x%016llX unlocked%s", id,
+                     d.ask == DoorAsk::strong ? " (strong request)" : "");
+            d.opened = d.ask != DoorAsk::none;
+            d.normal_helped |= d.ask == DoorAsk::normal;
+            continue;
+        }
+        ++locked;
+        if (d.ask == DoorAsk::none) {
+            (void)i.invoke_void(kSetDoorFlags, d.id, false, kDoorScriptUnlock, int32_t{0}, int32_t{0});
+            d.ask = DoorAsk::normal;
+            d.asked_ms = now;
+        } else if (now - d.asked_ms >= 2000u) { // did not help, or something has locked it again
+            if (d.ask == DoorAsk::strong && !d.failed && !d.opened) {
+                d.failed = true;
+                logf(VISE_LOG_WARN, "load where saved: doors: 0x%016llX stays locked", id);
+            }
+            (void)i.invoke_void(kSetDoorFlags, d.id, true, kDoorLocked, int32_t{0}, int32_t{0});
+            d.ask = DoorAsk::strong;
+            d.asked_ms = now;
+        }
+    }
+    if (const uint32_t say = nearby << 16 | exits << 8 | locked; say != g_doors.said) {
+        g_doors.said = say;
+        static const char* const where[] = {"inside only, no way out recognised", "to another interior", "to the street"};
+        logf(VISE_LOG_INFO, "load where saved: doors: interior %d, %u door(s) near, %u exit(s) (%s), %u locked", g_doors.interior,
+             nearby, exits, where[static_cast<int>(best)], locked);
+    }
+}
+
+void doors_tick(double dt)
+{
+    if (!g_door_key)
+        return;
+    const bool loading = s.loading.load() != 0;
+    const uint32_t epoch = g_load_epoch.load();
+    if (loading || (g_doors.ph == DoorPhase::off && epoch != g_doors.epoch)) {
+        g_doors.ph = DoorPhase::wait;
+        g_doors.t = g_doors.next = 0.0;
+    }
+    if (loading || g_doors.ph == DoorPhase::off)
+        return;
+    g_doors.next -= dt;
+    g_doors.t += dt;
+    if (g_doors.next > 0.0)
+        return;
+    const auto i = inv();
+    if (g_doors.ph == DoorPhase::wait) {
+        g_doors.next = 0.25;
+        if (call_bool(N::CAMERA::IS_SCREEN_FADED_OUT)) {
+            g_doors.t = 0.0;
+            return;
+        }
+        doors_release(false); // what was asked for in the world before this load
+        if (g_doors.t < 1.5)
+            return;
+        // Only after a load this mod placed. Out of doors there is nothing to do, but the interior may come late.
+        const bool placed = epoch != g_doors.epoch && s.enabled.load() && s.armed_ms.load() != 0 &&
+                            s.blocked.load() != s.blocked_at_arm.load();
+        const auto ped = vise::game::Player::local(i).ped();
+        const int32_t interior =
+            placed && ped.valid() && ped.exists() ? i.call<int32_t>(N::INTERIOR::GET_INTERIOR_FROM_ENTITY, ped.handle()) : 0;
+        if (interior != 0 && !mission_active()) {
+            g_doors = Doors{};
+            g_doors.ph = DoorPhase::inside;
+            g_doors.epoch = epoch;
+            g_doors.interior = interior;
+        } else if (interior != 0 || g_doors.t > 11.5) {
+            g_doors.epoch = epoch;
+            g_doors.ph = DoorPhase::off;
+        }
+        return;
+    }
+    g_doors.next = 1.0;
+    g_doors.search_left -= 1.0;
+    const auto ped = vise::game::Player::local(i).ped();
+    if (!ped.valid() || !ped.exists())
+        return;
+    if (!s.enabled.load()) {
+        doors_end(false, "exact load off");
+        return;
+    }
+    if (i.call<bool>(N::PED::IS_PED_DEAD_OR_DYING, ped.handle(), true)) {
+        doors_end(false, "the player died");
+        return;
+    }
+    if (mission_active()) {
+        doors_end(false, "a mission began");
+        return;
+    }
+    const int32_t interior = i.call<int32_t>(N::INTERIOR::GET_INTERIOR_FROM_ENTITY, ped.handle());
+    if (interior == 0) {
+        if (++g_doors.outside >= 3)
+            doors_end(true, "the player is out");
+        return;
+    }
+    g_doors.outside = 0;
+    const Vec3 me = ped.coords();
+    const float dx = me.x - g_doors.at.x, dy = me.y - g_doors.at.y;
+    if (g_doors.search_left <= 0.0 || interior != g_doors.interior || dx * dx + dy * dy > 4.0f * 4.0f) {
+        g_doors.interior = interior;
+        g_doors.search_left = 5.0;
+        g_doors.at = me;
+        doors_search(me);
+    }
+    doors_unlock();
 }
 
 void VISE_CALL on_tick(void*, double dt)
@@ -1553,6 +2395,9 @@ void VISE_CALL on_tick(void*, double dt)
     hold_tick(dt);
     repair_tick(); // before the restore seats the player
     restore_tick(dt);
+    extras_tick(dt);
+    outfit_tick(dt);
+    doors_tick(dt);
     boosts_tick();
     if (g.rearm_weapon) {
         g.rearm_left -= dt;
@@ -1707,6 +2552,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         st_veh = api.register_hook(kRunCallbacksRva, &on_run_callbacks, &g_orig_run_callbacks, &g.h_run_callbacks, kRunCallbacksStart);
     if (st_veh != VISE_OK)
         logf(VISE_LOG_WARN, "load where saved: vehicles are left to the game: %s", why(st_veh));
+    if (cfg.exit_doors && !bind_door_functions())
+        logf(VISE_LOG_WARN, "load where saved: doors are left as the game sets them: the functions start with other bytes (not build 1.0.2.1)");
     if (!cfg.vehicle_damage) {
         const auto st_decor = api.register_hook(kDecorSetIntRva, &on_decor_set_int, &g.orig_decor, &g.h_decor, kDecorSetIntStart);
         if (st_decor != VISE_OK)

@@ -1,4 +1,4 @@
-GTA VI Load Where Saved 1.1.0
+GTA VI Load Where Saved 1.2.0
 =============================
 Save anywhere, load right there, with everything you had.
 
@@ -11,8 +11,8 @@ Install
      plugins\load-where-saved.asi
      plugins\load-where-saved.ini
 3. Start the game. In vise.log (next to vodka.exe) you should see:
-     load where saved 1.1.0: ready (...)
-4. Make a new save once; it stores what the mod brings back (health, boosts, vehicle, time, ...).
+     load where saved 1.2.0: ready (...)
+4. Make a new save once; it stores what the mod brings back (health, boosts, clothes, vehicles, time, ...).
 
 Settings: every part has its own 1/0 switch in plugins\load-where-saved.ini (described inside).
 Restart the game after changing it.

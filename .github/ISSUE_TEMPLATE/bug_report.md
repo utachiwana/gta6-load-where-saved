@@ -18,7 +18,7 @@ labels: bug
 **Settings you changed** <!-- the line "load where saved: switched off in the ini: ..." in vise.log -->
 
 **Versions**
-- Load Where Saved: <!-- 1.1.0; also the line "load where saved 1.1.0: ready ..." in vise.log -->
+- Load Where Saved: <!-- 1.2.0; also the line "load where saved 1.2.0: ready ..." in vise.log -->
 - Game build: <!-- 1.0.2.1 -->
 - VODKA: <!-- e.g. 0.7.4 -->
 - VISE: <!-- e.g. 0.9.1 -->

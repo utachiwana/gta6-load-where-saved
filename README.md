@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.1.0-ff2e88?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.2.0-ff2e88?style=for-the-badge">
   <img alt="game build" src="https://img.shields.io/badge/GTA%20VI%20build-1.0.2.1-ff9a5a?style=for-the-badge">
   <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9.1%2B-7a8bff?style=for-the-badge">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ff0d0?style=for-the-badge">
@@ -34,7 +34,7 @@
 
 |  |  |
 | --- | --- |
-| Mod version | **1.1.0** |
+| Mod version | **1.2.0** |
 | Game build | **1.0.2.1** |
 | Launcher | **VODKA** |
 | Required | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9.1 or newer** |
@@ -55,11 +55,13 @@ With **Load Where Saved**
 
 - **You are where you were**, facing the same way. No waking up against a wall.
 - **Your weapons and items are still on you.**
+- **You wear what you wore**, mask, glasses and cap included.
 - **Health, armour, boosts and the weapon in your hands** are as you left them.
 - So are the **map waypoint, the time of day and the weather**.
 - **Your vehicles are where you parked them**, dents and all, across the map or in the impound.
 - **The vehicle you stole is still there.**
 - **Saved behind the wheel, on a boat or mid-air?** You carry on from there.
+- **Saved in a shop?** If the way out is locked after the load, the mod opens it.
 
 It works with manual saves, autosaves and story saves, and [everything above can be switched on or off](#-settings). Your save files stay normal. You can remove the mod at any time and the saves still load.
 
@@ -80,7 +82,7 @@ When a load is *not* a plain "continue from where you saved" (mission checkpoint
 
 ### A. Ready-made release
 
-1. Download `load-where-saved-v1.1.0.zip` from the [Releases](../../releases/latest) page.
+1. Download `load-where-saved-v1.2.0.zip` from the [Releases](../../releases/latest) page.
 2. Close the game and extract the ZIP into your VODKA folder, the one with `vodka.exe`.
 
 ### B. Build from source
@@ -89,7 +91,7 @@ See [Building from source](#-building-from-source).
 
 ### Step 3. Check
 
-Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.1.0: ready`. Then make a new save.
+Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.2.0: ready`. Then make a new save.
 
 Before the first start it is worth copying your saves from `%APPDATA%\app.skuza.vodka\data\<profile>\saves`.
 
@@ -99,7 +101,7 @@ To remove the mod, delete `load-where-saved.asi` and `load-where-saved.ini` from
 
 Save and load as usual.
 
-Saves made before you installed the mod also load in place, but health, vehicles, time and the rest exist only in saves made with the mod.
+Saves made before you installed the mod also load in place, but health, clothes, vehicles, time and the rest exist only in saves made with the mod. After an update, make a new save once.
 
 <img src="assets/divider.svg" alt="" width="100%">
 
@@ -140,6 +142,7 @@ With `0` and `1` only the last stolen vehicle comes back, without its paint and 
 | Key | `1` (default) | `0` |
 | --- | --- | --- |
 | `keep_carried_items` | Weapons and items you carry stay with you. | The game takes them away. |
+| `restore_outfit` | Clothes, masks, glasses and caps stay on. | The game decides (it resets them). |
 | `restore_health` | Health as it was. | The game decides. |
 | `restore_armour` | Body armour comes back. | The game decides. |
 | `restore_weapon_in_hand` | You hold the weapon you held. | The game decides. |
@@ -155,6 +158,7 @@ With `0` and `1` only the last stolen vehicle comes back, without its paint and 
 | `restore_waypoint` | The map waypoint comes back. | No waypoint. |
 | `restore_time` | Time of day as saved. | The game decides. |
 | `restore_weather` | Weather as saved. | The game decides. |
+| `unlock_exit_doors` | If you saved indoors and the way out is locked after the load, it is opened. | The doors stay as the game sets them. |
 
 **Technical**
 

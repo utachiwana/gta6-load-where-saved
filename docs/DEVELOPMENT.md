@@ -49,7 +49,7 @@ save loads (build 1.0.2.1). The game's memory is not edited.
 
 ## The extra state in your save
 
-When you save, the mod records: position, facing, health, boosts, focus meter, armour, weapon in hand, waypoint, time, weather and the nearby vehicle (which one, position, movement, condition, whether you were in it). This goes into a **separate named block** of the save file (VISE save data). The game does not read blocks it does not know and keeps them untouched, so saves are fully compatible with and without the mod.
+When you save, the mod records: position, facing, health, boosts, focus meter, armour, weapon in hand, waypoint, time, weather and the nearby vehicle (which one, position, movement, condition, whether you were in it). This goes into a **separate named block** of the save file (VISE save data). Two more blocks go next to it (`load-where-saved-vehicles`: every vehicle the game keeps around you, the nearby one included, by its id, with place and condition; `load-where-saved-outfit`: the items of your outfit collection). They carry the main block's crc and are used only when it matches. After a load the vehicles are looked for by id for 20 s and moved to the saved place if they stand more than 1 m away from it or face another way (not farther than 400 m from you, the ground there may not be loaded; at most 4 times; never one that somebody drives). A save made during those 20 s keeps the loaded record of every vehicle that is not in its place yet; the outfit is put on 2 s after the load through VISE's outfit collection natives, checked 3 s later and put on once more if the game changed it. The game does not read blocks it does not know and keeps them untouched, so saves are fully compatible with and without the mod.
 
 - **Manual saves:** recorded the moment the pause menu opens (Esc or controller Start), because the world is frozen while the game saves.
 - **Autosaves / story saves:** VISE (through ViceHook) holds the save request for a moment, the mod records the state, then the save continues. Without that hook the mod records the state every 2 seconds instead.
@@ -74,13 +74,30 @@ The block is ignored if: exact load is off, the load was not placed by the mod (
 
 **Safety net:** if the game still put you more than 5 m away from the saved position (it sometimes tries its home spawn first), the mod moves you back to the exact saved spot and logs it.
 
+## Doors (`unlock_exit_doors=1`)
+
+After a load placed by the mod the exit of a shop can be locked with the player inside. This part does not need the
+mod's block in the save. While the player is in an interior and no mission is running, the mod looks at the doors within
+25 m once a second (a full search every 5 s, or when the player has moved):
+
+- a door belongs to the interior if `GET_INTERIOR_AT_COORDS` gives it on at least one side. The other side tells where
+  it leads: the street, another interior or the same one. Only locked doors of the best kind found are touched, so
+  staff rooms stay closed when there is a real exit;
+- the lock is taken off with `_REQUEST_SET_DOOR_FLAGS(door, false, 0x01000001, 0, 0)`, as the game's scripts do it, and
+  after 2 s without success with `(door, true, 1, 0, 0)`;
+- when the player has been outdoors for 3 checks, the requests are taken back. A lock that only the second request
+  could open is put back. After another load, a death or a mission start the requests are only taken back.
+
+`_GET_DOOR_FROM_ENTITY` crashes the game on an object without a door key, so the key is checked first with two engine
+functions (`0x0133BBD0`, `0x052CAC70`). Their first bytes are compared at start; if they differ, this part is off.
+
 ## Reading vise.log
 
 All lines start with `load where saved`.
 
 | Line | Meaning |
 | --- | --- |
-| `load where saved 1.1.0: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok` means all game functions were found. |
+| `load where saved 1.2.0: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok` means all game functions were found. |
 | `switched off in the ini: ...` | The switches you set to `0`, or `nothing`. |
 | `no hook on ...: the function starts with other bytes` | Not game build 1.0.2.1. The mod stays off. |
 | `save loaded (generation N): it carries the mod's state` | The loaded save has the mod's block. |
@@ -93,6 +110,14 @@ All lines start with `load where saved`.
 | `ev ... save callbacks, load kind 4: vehicles AS SAVED` | The vehicle script was told to put the vehicles back as saved. `AS SAVED, stolen ones dropped` with `keep_stolen_vehicles=0`, `as the game does` with `keep_personal_vehicles=0`. |
 | `vehicle 0x... is back, N m from its saved place` | The game brought back the vehicle you were in or had just left. |
 | `vehicle 0x... repaired (restore_vehicle_damage=0)` | The game brought that vehicle back and the mod repaired it. |
+| `vehicle 0x... was N m from its saved place; moved back` | The game had put a kept vehicle elsewhere. |
+| `vehicle 0x... does not stay in its saved place; left where it is` | It was moved 4 times in vain. Worth reporting. |
+| `N of M saved vehicle(s) moved back to their place (...)` | Summary, 20 s after the load. |
+| `saved N vehicle(s) and M outfit item(s)` | What went into the two extra blocks of a save. |
+| `outfit is as saved` | The clothes were checked after the load. |
+| `doors: interior N, A door(s) near, B exit(s) (to the street), C locked` | Doors around the player after a load indoors; written when the numbers change. |
+| `doors: 0x... unlocked` | That door was locked and is open now. `(strong request)`: the first request did not help. `stays locked`: neither did; worth reporting. |
+| `doors: done (...)` | The mod no longer looks after the doors. |
 | `made a new vehicle in place of the saved one` | The game did not keep that vehicle; the mod created one. |
 | `the game did not bring vehicle 0x... back` | Expected for a stolen vehicle with `keep_stolen_vehicles=0`; otherwise worth reporting. |
 | `player was at (...), N m from the saved spot; moving back` | The safety net moved you. Worth reporting with the log. |
