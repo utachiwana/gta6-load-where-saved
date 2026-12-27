@@ -20,7 +20,7 @@ labels: bug
 **Versions**
 - Load Where Saved: <!-- 1.2.1; also the line "load where saved 1.2.1: ready ..." in vise.log -->
 - Game build: <!-- 1.0.2.1 -->
-- VODKA: <!-- e.g. 0.7.4 -->
+- VODKA: <!-- e.g. 0.9.2 -->
 - VISE: <!-- e.g. 0.9.1 -->
 - `exact_load` / `log_events` in `plugins\load-where-saved.ini`:
 - Other mods / plugins installed:

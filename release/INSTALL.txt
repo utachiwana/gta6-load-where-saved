@@ -2,7 +2,7 @@ GTA VI Load Where Saved 1.2.1
 =============================
 Save anywhere, load right there, with everything you had.
 
-Needs: GTA VI build 1.0.2.1 on VODKA, and VISE 0.9.1 or newer.
+Needs: GTA VI build 1.0.2.1, VODKA 0.8 or newer, VISE 0.9.1 or newer.
 
 Install
 1. Install or update VISE (VODKA launcher: Mods -> VISE, or Install-VISE.cmd from the VISE release).

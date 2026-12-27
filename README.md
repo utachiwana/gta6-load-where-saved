@@ -36,7 +36,7 @@
 | --- | --- |
 | Mod version | **1.2.1** |
 | Game build | **1.0.2.1** |
-| Launcher | **VODKA** |
+| Launcher | **VODKA 0.8 or newer** |
 | Required | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9.1 or newer** |
 | OS | Windows 10/11 x64 |
 | Mode | Offline single player |
@@ -71,7 +71,7 @@ When a load is *not* a plain "continue from where you saved" (mission checkpoint
 
 ## 🌴 Requirements
 
-1. **GTA VI build 1.0.2.1** run through **VODKA**. You must supply your own copy of the game. This mod contains no game files.
+1. **GTA VI build 1.0.2.1** run through **VODKA 0.8 or newer**. You must supply your own copy of the game. This mod contains no game files.
 2. **VISE 0.9.1 or newer**.
 
 ## 🚗 Installation

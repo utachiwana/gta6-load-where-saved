@@ -12,4 +12,4 @@
 
 **Updating from 1.2.0:** close the game and replace `plugins\load-where-saved.asi`. Your ini and saves stay as they are.
 
-Needs GTA VI build 1.0.2.1 on VODKA and [VISE](https://github.com/letilav0/VISE/releases/latest) 0.9.1 or newer. New here? See the [README](https://github.com/utachiwana/gta6-load-where-saved#readme).
+Needs GTA VI build 1.0.2.1, VODKA 0.8 or newer and [VISE](https://github.com/letilav0/VISE/releases/latest) (the plugin loader) 0.9.1 or newer. New here? See the [README](https://github.com/utachiwana/gta6-load-where-saved#readme).
