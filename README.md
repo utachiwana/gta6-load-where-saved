@@ -7,7 +7,7 @@
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-1.2.1-ff2e88?style=for-the-badge">
   <img alt="game build" src="https://img.shields.io/badge/GTA%20VI%20build-1.0.2.1-ff9a5a?style=for-the-badge">
-  <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9.1%2B-7a8bff?style=for-the-badge">
+  <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9%2B-7a8bff?style=for-the-badge">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ff0d0?style=for-the-badge">
 </p>
 
@@ -37,7 +37,7 @@
 | Mod version | **1.2.1** |
 | Game build | **1.0.2.1** |
 | Launcher | **VODKA 0.8 or newer** |
-| Required | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9.1 or newer** |
+| Required | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9 or newer** |
 | OS | Windows 10/11 x64 |
 | Mode | Offline single player |
 
@@ -72,7 +72,7 @@ When a load is *not* a plain "continue from where you saved" (mission checkpoint
 ## 🌴 Requirements
 
 1. **GTA VI build 1.0.2.1** run through **VODKA 0.8 or newer**. You must supply your own copy of the game. This mod contains no game files.
-2. **VISE 0.9.1 or newer**.
+2. **VISE 0.9 or newer**.
 
 ## 🚗 Installation
 
