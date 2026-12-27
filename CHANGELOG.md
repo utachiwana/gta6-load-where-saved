@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.3.0
+
+Partner:
+- The other main character goes along with you again if they did when you saved, next to you or in their seat of the
+  same vehicle. The original game leaves them behind on every load. New switch `keep_partner`.
+- If they were driving, they are back at the wheel. A passenger whose driver is not back takes the wheel.
+- Their health, armour, boosts and clothes are kept. New switch `restore_partner_state`.
+
+Details:
+- The convertible roof, the lights and open doors of the vehicle you saved in or next to. New switch
+  `restore_vehicle_details`.
+- The rounds loaded in the weapon in your hands. New switch `restore_ammo_in_clip`.
+- The direction of the camera. New switch `restore_camera`.
+
+After a load:
+- The screen stays black until everything is in its place, 10 seconds at most. New switch `cover_screen`.
+
+Fixed:
+- Manual saves made with a PlayStation controller could load without anything the mod keeps: in the water next to a
+  kayak, for example. The mod did not see the pause menu open. It now notices it on any device.
+- Boosts could be missing after the second load without a restart of the game.
+
+Saves:
+- Make a new save once to get the new parts. Older saves load as they did. Version 1.2.1 and older ignore the mod's state
+  in saves made with 1.3.0.
+
+For developers:
+- Save block version 3, and one more block, `load-where-saved-partner`.
+- Three new hooks: `_REGISTER_INTERACTION_GROUP`, `_ADD_INTERACTION_OPTION` and `_GRANT_INTERACTION`.
+
 ## 1.2.1
 
 Vehicles:

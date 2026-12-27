@@ -1,4 +1,4 @@
-// Load Where Saved 1.2.1 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
+// Load Where Saved 1.3.0 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
 //
 // With "Exact load" on, loading a story save puts the player back exactly as they were when the
 // save was made: same spot and facing, no respawn anim scene, same health, boosts, weapon in hand, time
@@ -33,6 +33,13 @@
 //   - stolen only: the game is left alone ("4") and the mod puts the last stolen vehicle back itself.
 //   The damage comes back with the vehicle. With its switch off the mod repairs each vehicle once, when the
 //   game first creates it after the load; the script stamps its id on it then (DECOR_SET_INT).
+//
+// How the partner comes back (the other story character, when they go along with the player):
+//   the game never writes that to a save. It is a mode of a script object (gamemodes.story000
+//   type_0CD268DA607DA296); its start is what the "come along" prompt next to the partner calls
+//   (func_43FF72 -> func_37C2CF, within 30 m and in sight). So the mod puts the partner where they were, waits
+//   until the script offers the prompt, and hands the prompt's own callback to the script the way the engine
+//   does. The follow behaviour, the way they sit in a vehicle and so on are all the game's.
 
 #include <vise.hpp>
 #include <vise_game.hpp>
@@ -43,6 +50,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -57,7 +65,7 @@ using vise::NativeHandle;
 using vise::Vec3;
 namespace N = vise::natives;
 
-constexpr char kModVersion[] = "1.2.1";
+constexpr char kModVersion[] = "1.3.0";
 
 // ---------------------------------------------------------------------------------------------
 // Game function hooks (byte-verified handlers of build 1.0.2.1)
@@ -144,6 +152,29 @@ constexpr uint64_t kEntityFromHandleRva = 0x0133BBD0u; // const NativeHandle* ->
 constexpr uint8_t kEntityFromHandleStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0xF6, 0xB6, 0x0F, 0xFF, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48};
 constexpr uint64_t kDoorKeyRva = 0x052CAC70u; // entity, uint64_t[2]: all zero = no key
 constexpr uint8_t kDoorKeyStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xF8, 0x11, 0x02, 0x8B, 0x81};
+// The prompt "come along" (see the top of the file). PLAYER::_REGISTER_INTERACTION_GROUP (kind, v3, ped, v3, ...) -> group,
+// _ADD_INTERACTION_OPTION (group, kind) -> option, _GRANT_INTERACTION (option): the script allows the option now.
+// Of the partner's two options of this kind only "come along" is ever granted; the other one hands over an item.
+constexpr uint64_t kPromptGroupRva = 0x04504DD0u;
+constexpr uint8_t kPromptGroupStart[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x83, 0x79, 0x10, 0x00};
+constexpr uint64_t kPromptOptionRva = 0x044FBFC0u;
+constexpr uint8_t kPromptOptionStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x33};
+constexpr uint64_t kPromptGrantRva = 0x04502530u;
+constexpr uint8_t kPromptGrantStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x27};
+constexpr uint32_t kPromptGroupKind = 0xE9046CE3u, kPromptOptionKind = 0xB001E5EDu;
+// Three functions of the engine: option id -> option or null; script thread id -> thread or null; put a callback
+// into the queue of a script thread.
+constexpr uint64_t kOptionFromIdRva = 0x009E4C30u;
+constexpr uint8_t kOptionFromIdStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x36, 0x79, 0xED, 0xFF, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48};
+constexpr uint64_t kThreadFromIdRva = 0x04F61F30u;
+constexpr uint8_t kThreadFromIdStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xC9, 0x75, 0x08, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x20, 0x5E};
+constexpr uint64_t kQueueCallbackRva = 0x00AEC460u;
+constexpr uint8_t kQueueCallbackStart[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57,
+                                           0x55, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x01, 0x00, 0x00, 0x44};
+constexpr size_t kOptionCallbackCount = 0x864u, kOptionCallbacks = 0x868u; // PromptCallback[count], 16 at most
+constexpr size_t kThreadState = 0x344u;                                    // 1 to 3 = alive
+constexpr int32_t kStaysInSeat = 51;  // ped config flag: a passenger does not move over to an empty driver's seat
+constexpr int32_t kPartnerOwner = 15; // the rank the partner mode takes the character with
 // VISE's own natives for outfit collections (VISE docs, luau-cookbook "Dressing a Ped From an Outfit Collection"
 // and "Reading an Outfit Collection's Items"; tested there in game 1.0.2.1).
 constexpr uint64_t kOutfitItem = 0x564953454F434931ull; // VISE::_GET_OUTFIT_COLLECTION_ITEM i32,i32->u64
@@ -168,6 +199,12 @@ struct Config {
     bool waypoint = true;
     bool time = true;
     bool weather = true;
+    bool partner = true;           // the other character goes along again
+    bool partner_state = true;     // their health, armour, boosts and clothes
+    bool vehicle_details = true;   // roof, lights, open doors
+    bool clip = true;              // rounds left in the weapon in hand
+    bool camera = true;            // where the player looked
+    bool cover = true;             // a black screen until everything is in its place
     bool exit_doors = true;        // a save made indoors: the way out is unlocked; needs no mod state in the save
 };
 Config cfg;
@@ -182,18 +219,24 @@ const ConfigKey kConfigKeys[] = {
     {L"keep_stolen_vehicles", "keep_stolen_vehicles", &cfg.stolen_vehicles},
     {L"restore_vehicle_damage", "restore_vehicle_damage", &cfg.vehicle_damage},
     {L"sit_in_vehicle", "sit_in_vehicle", &cfg.sit_in_vehicle},
+    {L"restore_vehicle_details", "restore_vehicle_details", &cfg.vehicle_details},
+    {L"keep_partner", "keep_partner", &cfg.partner},
+    {L"restore_partner_state", "restore_partner_state", &cfg.partner_state},
     {L"keep_carried_items", "keep_carried_items", &cfg.carried_items},
     {L"restore_outfit", "restore_outfit", &cfg.outfit},
     {L"restore_health", "restore_health", &cfg.health},
     {L"restore_armour", "restore_armour", &cfg.armour},
     {L"restore_weapon_in_hand", "restore_weapon_in_hand", &cfg.weapon_in_hand},
+    {L"restore_ammo_in_clip", "restore_ammo_in_clip", &cfg.clip},
     {L"keep_health_boost", "keep_health_boost", &cfg.boost[0]},
     {L"keep_stamina_boost", "keep_stamina_boost", &cfg.boost[1]},
     {L"keep_focus_boost", "keep_focus_boost", &cfg.boost[2]},
     {L"restore_focus_meter", "restore_focus_meter", &cfg.ability_meter},
+    {L"restore_camera", "restore_camera", &cfg.camera},
     {L"restore_waypoint", "restore_waypoint", &cfg.waypoint},
     {L"restore_time", "restore_time", &cfg.time},
     {L"restore_weather", "restore_weather", &cfg.weather},
+    {L"cover_screen", "cover_screen", &cfg.cover},
     {L"unlock_exit_doors", "unlock_exit_doors", &cfg.exit_doors},
 };
 
@@ -202,7 +245,7 @@ const ConfigKey kConfigKeys[] = {
 
 constexpr char kBlobName[] = "load-where-saved";
 constexpr uint32_t kMagic = 0x3153574Cu; // "LWS1"
-constexpr uint16_t kVersion = 2;
+constexpr uint16_t kVersion = 3;
 
 enum : uint32_t {
     kInVehicle = 1u,
@@ -212,6 +255,7 @@ enum : uint32_t {
     kOnWater = 16u, // the vehicle
     kEngineOn = 32u,
     kHasWaypoint = 64u,
+    kHasCamera = 256u,
     kSeatExact = 128u // `seat` is the seat the player was in; without it (before 1.2.1) 0 can also mean the driver
 };
 
@@ -243,10 +287,35 @@ struct State {
     float ability;            // special ability meter, share of full
     float armour[6];
     float wx, wy, wz;
+    // Since version 3.
+    float cam_heading, cam_pitch; // relative to the player
+    int32_t clip;                 // rounds in the weapon in hand, < 0 = unknown
+    uint8_t roof;                 // 0 up, 1 down, kUnknown
+    uint8_t lights;               // the switch: 0 automatic, 1 off, 2 on, kUnknown
+    uint8_t reserved[2];
+    float door[6]; // how far open, 0 to 1, < 0 = unknown
 };
 #pragma pack(pop)
 constexpr size_t kStateV1Size = offsetof(State, veh_id);
-static_assert(kStateV1Size == 108u);
+constexpr size_t kStateV2Size = offsetof(State, cam_heading);
+static_assert(kStateV1Size == 108u && kStateV2Size == 192u);
+constexpr uint8_t kUnknown = 0xFFu;
+
+void no_details(State& s)
+{
+    s.clip = -1;
+    s.roof = s.lights = kUnknown;
+    for (float& d : s.door)
+        d = -1.0f;
+}
+
+// How far the game's place may be from the mod's when both come from one save: the state can be a second old, and in a
+// fast vehicle that is a long way.
+float place_slack(const State& s)
+{
+    const float v2 = (s.flags & kInVehicle) && s.version >= 2u ? s.vel_x * s.vel_x + s.vel_y * s.vel_y : 0.0f;
+    return 15.0f + (std::isfinite(v2) ? 1.5f * std::fmin(std::sqrt(v2), 100.0f) : 0.0f);
+}
 
 uint32_t crc32(const uint8_t* p, size_t n)
 {
@@ -269,8 +338,8 @@ uint32_t state_crc(const State& s, size_t size)
 // Checks a block read from a save (`size` bytes, the rest of `s` zero) and fills in what an older one lacks.
 bool state_ok(State& s, uint32_t size)
 {
-    const size_t want = s.version == 1u ? kStateV1Size : sizeof(State);
-    if (s.magic != kMagic || (s.version != 1u && s.version != kVersion) || size != want || s.size != want ||
+    const size_t want = s.version == 1u ? kStateV1Size : s.version == 2u ? kStateV2Size : sizeof(State);
+    if (s.magic != kMagic || s.version == 0u || s.version > kVersion || size != want || s.size != want ||
         s.crc != state_crc(s, want) || !std::isfinite(s.px) || !std::isfinite(s.py) || !std::isfinite(s.pz))
         return false;
     if (s.version == 1u) {
@@ -278,15 +347,19 @@ bool state_ok(State& s, uint32_t size)
         for (float& a : s.armour)
             a = -1.0f;
     }
+    if (s.version < 3u)
+        no_details(s);
     return true;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Two more blocks in the save, taken together with the main one: every vehicle the game keeps that exists around
-// the player (where it stands, what condition it is in) and what the player wears.
+// Three more blocks in the save, taken together with the main one: every vehicle the game keeps that exists around
+// the player (where it stands, what condition it is in), what the player wears, and the other story character.
 
 constexpr char kVehBlobName[] = "load-where-saved-vehicles";
 constexpr char kOutfitBlobName[] = "load-where-saved-outfit";
+constexpr char kPartnerBlobName[] = "load-where-saved-partner";
+constexpr uint32_t kPartnerMagic = 0x3150574Cu; // "LWP1"
 constexpr uint32_t kVehMagic = 0x3156574Cu;    // "LWV1"
 constexpr uint32_t kOutfitMagic = 0x314F574Cu; // "LWO1"
 constexpr uint16_t kExtraVersion = 1;
@@ -321,12 +394,31 @@ struct OutfitBlob {
     uint32_t reserved;
     uint64_t item[kMaxOutfitItems]; // "<variant><item hash>" as the outfit collection natives take them
 };
+enum : uint32_t {
+    kPartnerSeen = 1u,      // they were in the world: place, health, armour and items are theirs
+    kPartnerAlong = 2u,     // they went along with the player
+    kPartnerInVehicle = 4u, // in the vehicle the player was in, in `seat`
+    kPartnerBeside = 8u     // no place of their own (in some other vehicle): next to the player
+};
+struct PartnerBlob {
+    ExtraHead head;
+    uint32_t character;
+    uint32_t flags;
+    float x, y, z, heading;
+    int32_t health;
+    float armour[6];
+    int32_t seat;
+    uint32_t boosts; // as in State; also known while they are not in the world
+    uint32_t reserved;
+    uint64_t item[kMaxOutfitItems];
+};
 #pragma pack(pop)
-static_assert(sizeof(VehBlob) <= 4096 && sizeof(OutfitBlob) <= 4096, "a VISE save blob holds 4096 bytes");
+static_assert(sizeof(VehBlob) <= 4096 && sizeof(OutfitBlob) <= 4096 && sizeof(PartnerBlob) <= 4096, "a VISE save blob holds 4096 bytes");
 constexpr size_t kExtraCrcStart = offsetof(ExtraHead, crc) + sizeof(uint32_t);
 
 size_t veh_blob_used(uint32_t n) { return sizeof(ExtraHead) + n * sizeof(VehRec); }
 size_t outfit_blob_used(uint32_t n) { return offsetof(OutfitBlob, item) + n * sizeof(uint64_t); }
+size_t partner_blob_used(uint32_t n) { return offsetof(PartnerBlob, item) + n * sizeof(uint64_t); }
 
 template <class B>
 void seal_extra(B& b, uint32_t magic, size_t used, uint32_t stamp)
@@ -354,9 +446,17 @@ bool outfit_blob_ok(const OutfitBlob& b, uint32_t got, uint32_t stamp)
            extra_ok(b.head, &b, got, outfit_blob_used(b.head.count), kOutfitMagic, stamp);
 }
 
+bool partner_blob_ok(const PartnerBlob& b, uint32_t got, uint32_t stamp)
+{
+    return b.head.count <= kMaxOutfitItems &&
+           extra_ok(b.head, &b, got, partner_blob_used(b.head.count), kPartnerMagic, stamp) && std::isfinite(b.x) &&
+           std::isfinite(b.y) && std::isfinite(b.z) && std::isfinite(b.heading);
+}
+
 VehBlob g_veh_pending{};
 OutfitBlob g_out_pending{};
-bool g_veh_valid = false, g_out_valid = false;
+PartnerBlob g_part_pending{};
+bool g_veh_valid = false, g_out_valid = false, g_part_valid = false;
 
 // ---------------------------------------------------------------------------------------------
 // Plugin state
@@ -428,15 +528,16 @@ struct Plugin {
     bool held = false;        // the player (and an aircraft) is frozen until seated
     int seat_tries = 0;       // warps into the saved vehicle so far
     bool seat_seen = false;   // the player was in it at the last check
+    bool seat_locked = false; // kStaysInSeat is set by the mod, on:
+    NativeHandle seat_locked_ped{};
     // restore_vehicle_damage=0: the vehicles already seen since the load, and whether it was one the mod placed.
     bool repair_armed = false;
     uint32_t repair_epoch = 0, repair_cursor = 0, repaired_count = 0;
     uint32_t repaired[64]{};
-    // Boosts the mod switched on after a load: the game's scripts do not know them, so the mod ends them too.
-    uint32_t own_boosts = 0;
-    uint32_t own_character = 0;
-    NativeHandle own_ped{};
-    bool own_active = false;
+    vise_handle_t h_prompt_group{}, h_prompt_option{}, h_prompt_grant{};
+    Handler* orig_prompt_group = nullptr;
+    Handler* orig_prompt_option = nullptr;
+    Handler* orig_prompt_grant = nullptr;
 };
 Plugin g;
 
@@ -597,7 +698,9 @@ struct Boost {
 Boost g_boost[3];
 std::atomic<bool> g_own_boost_call{false};
 std::atomic<uint32_t> g_script_boosts{0}; // boosts the scripts switched on since the last tick: theirs from then on
-std::atomic<uint32_t> g_conditions{0};    // 1 hungry, 2 tired
+std::atomic<uint32_t> g_conditions[3];     // by char_index, the last for an unknown one: 1 hungry, 2 tired
+constexpr uint32_t kCharacters[2] = {0x072B3FF4u, 0xD058819Fu}; // player_jason, player_lucia
+int char_index(uint32_t hash) { return hash == kCharacters[0] ? 0 : hash == kCharacters[1] ? 1 : -1; }
 
 void note_boost(int b, uint64_t lo, uint64_t hi, bool on)
 {
@@ -608,6 +711,19 @@ void note_boost(int b, uint64_t lo, uint64_t hi, bool on)
     e.ped_hi = hi;
     e.on = on;
 }
+
+// The boosts of each story character. The scripts keep them on only for the one who is played and give them back at
+// a switch; the engine knows nothing of the other's.
+struct CharBoosts {
+    uint32_t on = 0;        // as of the last time this character was played
+    uint32_t late = 0;      // went off just now: by itself, or because the player is switching away
+    double late_left = 0.0;
+    uint32_t own = 0;       // switched on by the mod after a load: the scripts do not know them, so the mod ends them too
+    NativeHandle own_ped{};
+    bool own_active = false;
+};
+CharBoosts g_char_boosts[2]; // by char_index
+int g_boosts_char = -1;      // who was played at the last look
 
 template <int B>
 void on_boost(NativeCtx* ctx)
@@ -625,9 +741,126 @@ void on_condition(NativeCtx* ctx)
 {
     if (ctx && ctx->arg_count == 2 && ctx->args) {
         const uint32_t c = static_cast<uint32_t>(ctx->args[1]);
-        g_conditions.fetch_or(c == joaat("hungry") ? 1u : c == joaat("tired") ? 2u : c == kHungryAndTired ? 3u : 0u);
+        const int who = char_index(static_cast<uint32_t>(ctx->args[0]));
+        g_conditions[who < 0 ? 2 : who].fetch_or(c == joaat("hungry") ? 1u : c == joaat("tired") ? 2u : c == kHungryAndTired ? 3u : 0u);
     }
     g.orig_condition(ctx);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The partner's prompt "come along" (see the top of the file)
+
+struct PromptCallback { // as the engine keeps it with an option
+    uint32_t delegate;
+    int32_t domain;
+    uint32_t script;
+};
+static_assert(sizeof(PromptCallback) == 12);
+using OptionFromId = const uint8_t*(uint32_t);
+using ThreadFromId = const uint8_t*(uint32_t);
+using QueueCallback = void(const void* thread, uint32_t delegate, const uint64_t* args, uint64_t count, uint32_t flags, void* done);
+OptionFromId* g_option_from_id = nullptr;
+ThreadFromId* g_thread_from_id = nullptr;
+QueueCallback* g_queue_callback = nullptr;
+
+struct PromptGroup {
+    uint32_t id;
+    uint64_t ped_lo, ped_hi;
+};
+struct PromptOption {
+    uint32_t id, group;
+};
+constexpr uint32_t kPromptCap = 64;
+PromptGroup g_prompt_group[kPromptCap];
+PromptOption g_prompt_option[kPromptCap];
+uint32_t g_prompt_groups = 0, g_prompt_options = 0; // written so far
+std::atomic<bool> g_join_wanted{false};             // the next grant of the partner's prompt is answered at once
+std::atomic<uint64_t> g_join_lo{0}, g_join_hi{0};   // the partner
+std::atomic<uint32_t> g_join_offers{0}, g_join_sent{0};
+
+void on_prompt_group(NativeCtx* ctx)
+{
+    const bool ours = ctx && ctx->arg_count == 12 && ctx->args && static_cast<uint32_t>(ctx->args[0]) == kPromptGroupKind;
+    const uint64_t lo = ours ? ctx->args[3] : 0u, hi = ours ? ctx->args[4] : 0u;
+    g.orig_prompt_group(ctx);
+    if (ours && ctx->result)
+        g_prompt_group[g_prompt_groups++ % kPromptCap] = PromptGroup{static_cast<uint32_t>(ctx->result[0]), lo, hi};
+}
+
+void on_prompt_option(NativeCtx* ctx)
+{
+    const bool ours = ctx && ctx->arg_count == 2 && ctx->args && static_cast<uint32_t>(ctx->args[1]) == kPromptOptionKind;
+    const uint32_t group = ours ? static_cast<uint32_t>(ctx->args[0]) : 0u;
+    g.orig_prompt_option(ctx);
+    if (ours && ctx->result)
+        g_prompt_option[g_prompt_options++ % kPromptCap] = PromptOption{static_cast<uint32_t>(ctx->result[0]), group};
+}
+
+bool partner_prompt(uint32_t option)
+{
+    for (uint32_t k = 1; k <= kPromptCap && k <= g_prompt_options; ++k) {
+        const PromptOption& o = g_prompt_option[(g_prompt_options - k) % kPromptCap];
+        if (o.id != option)
+            continue;
+        for (uint32_t m = 1; m <= kPromptCap && m <= g_prompt_groups; ++m) {
+            const PromptGroup& e = g_prompt_group[(g_prompt_groups - m) % kPromptCap];
+            if (e.id == o.group)
+                return e.ped_lo == g_join_lo.load() && e.ped_hi == g_join_hi.load();
+        }
+        return false;
+    }
+    return false;
+}
+
+// Hands the option's callback to its script, as a press of the button does. Runs inside a native the script has
+// just called, so the engine's script state is that script's; the callback itself runs later, from its queue.
+bool answer_prompt(uint32_t option)
+{
+    const uint8_t* const o = g_option_from_id(option);
+    if (!o)
+        return false;
+    const uint32_t count = *reinterpret_cast<const uint32_t*>(o + kOptionCallbackCount);
+    const auto* list = *reinterpret_cast<const PromptCallback* const*>(o + kOptionCallbacks);
+    if (count == 0u || count > 16u || !list)
+        return false;
+    const PromptCallback cb = list[count - 1u];
+    const uint8_t* const thread = cb.delegate && cb.script ? g_thread_from_id(cb.script) : nullptr;
+    if (!thread || thread[kThreadState] < 1u || thread[kThreadState] > 3u)
+        return false;
+    alignas(16) uint64_t done[16]{}; // nobody to tell when it has run
+    const uint64_t args[1] = {option};
+    g_queue_callback(thread, cb.delegate, args, 1u, 0u, done);
+    return true;
+}
+
+void on_prompt_grant(NativeCtx* ctx)
+{
+    const uint32_t option = ctx && ctx->arg_count == 1 && ctx->args ? static_cast<uint32_t>(ctx->args[0]) : 0u;
+    g.orig_prompt_grant(ctx);
+    if (!option || !g_join_wanted.load() || !partner_prompt(option))
+        return;
+    ++g_join_offers;
+    if (answer_prompt(option)) {
+        g_join_wanted = false;
+        ++g_join_sent;
+    }
+}
+
+bool same_code(uint64_t rva, const uint8_t* start, size_t n)
+{
+    return g_image && std::memcmp(reinterpret_cast<const void*>(g_image + rva), start, n) == 0;
+}
+
+bool bind_prompt_functions()
+{
+    if (!same_code(kOptionFromIdRva, kOptionFromIdStart, sizeof kOptionFromIdStart) ||
+        !same_code(kThreadFromIdRva, kThreadFromIdStart, sizeof kThreadFromIdStart) ||
+        !same_code(kQueueCallbackRva, kQueueCallbackStart, sizeof kQueueCallbackStart))
+        return false;
+    g_option_from_id = reinterpret_cast<OptionFromId*>(g_image + kOptionFromIdRva);
+    g_thread_from_id = reinterpret_cast<ThreadFromId*>(g_image + kThreadFromIdRva);
+    g_queue_callback = reinterpret_cast<QueueCallback*>(g_image + kQueueCallbackRva);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -933,6 +1166,49 @@ float ability_full(NativeHandle ped, bool boosted)
     return (static_cast<float>(rank) + (boosted ? 5.0f : 0.0f)) / 5.0f;
 }
 
+// Rounds in the weapon the ped holds, -1 when it has none.
+bool held_weapon_guid(NativeHandle ped, uint64_t* guid)
+{
+    return inv().call<bool>(N::WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT, ped, guid, int32_t{0}, false);
+}
+
+int32_t rounds_in_clip(NativeHandle ped)
+{
+    alignas(16) uint64_t guid[2]{};
+    alignas(16) uint64_t rounds[2]{};
+    if (!held_weapon_guid(ped, &guid[0]) ||
+        !inv().call<bool>(N::WEAPON::GET_AMMO_IN_CLIP_BY_INVENTORY_UID, ped, &rounds[0], &guid[0]))
+        return -1;
+    return static_cast<int32_t>(rounds[0]);
+}
+
+int32_t door_count(NativeHandle veh)
+{
+    return std::clamp(inv().call<int32_t>(N::VEHICLE::GET_NUMBER_OF_VEHICLE_DOORS, veh), 0, 6);
+}
+
+// The roof of a convertible: 0 up, 1 down (or on its way there).
+uint8_t roof_of(NativeHandle veh)
+{
+    const auto i = inv();
+    if (!i.call<bool>(N::VEHICLE::IS_VEHICLE_A_CONVERTIBLE, veh, false))
+        return kUnknown;
+    const uint32_t state = i.call<uint32_t>(N::VEHICLE::GET_CONVERTIBLE_ROOF_STATE, veh);
+    return state == 1u || state == 2u ? 1u : 0u;
+}
+
+void capture_details(State& st, NativeHandle veh)
+{
+    const auto i = inv();
+    st.roof = roof_of(veh);
+    const uint32_t lights = i.call<uint32_t>(N::VEHICLE::_GET_HEADLIGHT_STATE, veh);
+    st.lights = lights <= 2u ? static_cast<uint8_t>(lights) : kUnknown;
+    const int32_t doors = door_count(veh);
+    for (int32_t d = 0; d < doors; ++d)
+        if (!i.call<bool>(N::VEHICLE::IS_VEHICLE_DOOR_DAMAGED, veh, d))
+            st.door[d] = i.call<float>(N::VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO, veh, d);
+}
+
 bool capture(State& st)
 {
     const auto player = vise::game::Player::local(inv());
@@ -976,6 +1252,12 @@ bool capture(State& st)
     st.ability = full > 0.0f ? i.call<float>(N::PLAYER::_GET_PLAYER_SPECIAL_ABILITY_METER, me, int32_t{0}) / full : -1.0f;
     for (int32_t z = 0; z < 6; ++z)
         st.armour[z] = i.call<float>(N::PED::_GET_PED_ARMOUR_ON_BODY_PART, me, z);
+    no_details(st);
+    st.clip = rounds_in_clip(me);
+    st.cam_heading = i.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_HEADING);
+    st.cam_pitch = i.call<float>(N::CAMERA::GET_GAMEPLAY_CAM_RELATIVE_PITCH);
+    if (std::isfinite(st.cam_heading) && std::isfinite(st.cam_pitch))
+        st.flags |= kHasCamera;
     if (const auto w = world.waypoint_coords()) {
         st.flags |= kHasWaypoint;
         st.wx = w->x;
@@ -1009,6 +1291,7 @@ bool capture(State& st)
             // Not in a seat yet while getting in: then the one that is likely meant.
             st.seat = in_now.valid() ? seat_of(veh, me).value_or(driver_seat_taken(veh) ? 0 : -1) : -1;
             st.veh_id = vehicle_id(veh.handle());
+            capture_details(st, veh.handle());
             const Vec3 r = veh.rotation_rad(), u = veh.get_velocity();
             st.rx = r.x;
             st.ry = r.y;
@@ -1156,7 +1439,57 @@ uint32_t read_outfit_items(NativeHandle ped, uint64_t* out, uint32_t cap)
 }
 
 // ---------------------------------------------------------------------------------------------
-// What is still being put back after a load (extras_tick and outfit_tick do it)
+// The other story character
+
+NativeHandle partner_ped(uint32_t character)
+{
+    const vise::game::Protagonist who(inv());
+    return who.get_perschar_ped(who.query_perschar(character));
+}
+
+bool partner_along() { return call_bool(N::PLAYER::_IS_SWITCH_PARTNER_ACTIVE); }
+
+// Fills in `b` for the state `now` taken in the same moment; returns how many items they wear.
+uint32_t capture_partner(PartnerBlob& b, const State& now, bool with_items)
+{
+    const int me = char_index(now.character);
+    if (me < 0)
+        return 0;
+    const auto i = inv();
+    b.character = kCharacters[1 - me];
+    b.boosts = g_char_boosts[1 - me].on;
+    b.health = -1;
+    const NativeHandle h = partner_ped(b.character);
+    const vise::game::Ped ped(i, h);
+    if (!ped.valid() || !ped.exists() || ped.health() <= 0)
+        return 0;
+    const Vec3 p = ped.coords();
+    const float heading = ped.heading_rad();
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(heading))
+        return 0;
+    b.flags = kPartnerSeen | (partner_along() ? kPartnerAlong : 0u);
+    b.x = p.x;
+    b.y = p.y;
+    b.z = p.z;
+    b.heading = heading;
+    b.health = ped.health();
+    for (int32_t z = 0; z < 6; ++z)
+        b.armour[z] = i.call<float>(N::PED::_GET_PED_ARMOUR_ON_BODY_PART, h, z);
+    if (now.flags & kInVehicle)
+        if (const auto seat = seat_of(vise::game::Player::local(i).current_vehicle(false), h)) {
+            b.flags |= kPartnerInVehicle;
+            b.seat = *seat;
+        }
+    if (!(b.flags & kPartnerInVehicle) && i.call<NativeHandle>(N::PED::GET_VEHICLE_PED_IS_USING, h, false).valid())
+        b.flags |= kPartnerBeside;
+    if (!with_items)
+        return 0;
+    const uint32_t items = read_outfit_items(h, b.item, kMaxOutfitItems);
+    return items == UINT32_MAX ? 0u : items;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is still being put back after a load (extras_tick, outfit_tick and partner_tick do it)
 
 struct ExtraVehicles {
     bool active = false;
@@ -1182,19 +1515,39 @@ struct OutfitRestore {
     bool have_req = false;
     int tries = 0;
 };
-OutfitRestore g_or;
+OutfitRestore g_or, g_partner_or; // the player's, the partner's
+
+enum class PartnerPhase { idle, wait, place, seat, join, settle, state, done };
+struct PartnerRestore {
+    PartnerPhase ph = PartnerPhase::idle;
+    double t = 0.0, total = 0.0, next = 0.0;
+    int attempt = 0; // 0 = where they were, after that next to the player
+    int seat_tries = 0;
+    uint32_t offers = 0, sent = 0; // g_join_* when the current attempt began
+    NativeHandle veh{};
+};
+PartnerRestore g_pr;
+bool partner_busy() { return g_pr.ph != PartnerPhase::idle && g_pr.ph != PartnerPhase::done; }
+
+struct Details { // small things put back once the player is in place
+    bool camera = false, clip = false, vehicle = false;
+    double t = 0.0, settled = 0.0;
+};
+Details g_details;
 
 // ---------------------------------------------------------------------------------------------
 // Save data: read at each load, written for the next save
 
-// The key that opens the pause menu went down this frame (keyboard or a controller's Menu/Start),
-// with the game window in front.
+// The key that opens the pause menu went down this frame: the game's own control, whatever device it is on (a
+// PlayStation pad does not come through XInput), or a key or a controller's Menu/Start with the game window in front.
 bool pause_key_pressed()
 {
-    bool down = false;
+    const auto i = inv();
+    bool down = i.try_call<bool>(N::PAD::IS_CONTROL_PRESSED, int32_t{0}, joaat("input_frontend_pause")).value_or(false) ||
+                i.try_call<bool>(N::PAD::IS_CONTROL_PRESSED, int32_t{0}, joaat("input_frontend_pause_alternate")).value_or(false);
     DWORD pid = 0;
     const HWND fg = GetForegroundWindow();
-    if (fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId()) {
+    if (!down && fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId()) {
         for (int k = 0; k < g.pause_key_count && !down; ++k)
             down = (GetAsyncKeyState(g.pause_keys[k]) & 0x8000) != 0;
         if (!down && g.xinput) {
@@ -1245,21 +1598,81 @@ void keep_unfinished_vehicles(VehBlob& b)
 
 // The vehicles and the outfit go next to the main block; they are written only when the main block went in, and
 // carry its crc so that a load takes all three or none.
-void store_extras(const State& now)
+struct Extras { // the blocks as last written
+    VehBlob veh;
+    OutfitBlob out;
+    PartnerBlob part;
+    bool valid = false;
+    uint64_t generation = 0, taken_ms = 0;
+    uint32_t character = 0;
+    float x = 0.0f, y = 0.0f;
+};
+Extras g_extras;
+
+void write_extras(uint32_t stamp)
 {
-    static VehBlob vb;
-    static OutfitBlob ob;
+    Extras& e = g_extras;
+    seal_extra(e.veh, kVehMagic, veh_blob_used(e.veh.head.count), stamp);
+    seal_extra(e.out, kOutfitMagic, outfit_blob_used(e.out.head.count), stamp);
+    seal_extra(e.part, kPartnerMagic, partner_blob_used(e.part.head.count), stamp);
+    const auto put = [](const char* name, const void* b, size_t n) {
+        (void)g.ui.save_data_set(g.ui.ctx, name, g.generation, static_cast<const char*>(b), static_cast<uint32_t>(n));
+    };
+    put(kVehBlobName, &e.veh, veh_blob_used(e.veh.head.count));
+    put(kOutfitBlobName, &e.out, outfit_blob_used(e.out.head.count));
+    put(kPartnerBlobName, &e.part, partner_blob_used(e.part.head.count));
+}
+
+// Between full looks: what the player drives and where the partner is; the parked vehicles and the clothes stay as
+// they were last seen. False when a full look is due.
+bool refresh_extras(const State& now)
+{
+    Extras& e = g_extras;
+    const float dx = now.px - e.x, dy = now.py - e.y;
+    if (!e.valid || e.generation != g.generation || e.character != now.character || now_ms() - e.taken_ms > 60000u ||
+        dx * dx + dy * dy > 300.0f * 300.0f)
+        return false;
+    for (uint32_t m = 0; now.veh_id && m < e.veh.head.count; ++m) {
+        VehRec& r = e.veh.rec[m];
+        if (r.id != now.veh_id)
+            continue;
+        r.x = now.vx;
+        r.y = now.vy;
+        r.z = now.vz;
+        r.heading = now.vheading;
+        r.rx = now.rx;
+        r.ry = now.ry;
+        r.rz = now.rz;
+        break;
+    }
+    if (!partner_busy()) {
+        static PartnerBlob b;
+        std::memset(&b, 0, sizeof b);
+        (void)capture_partner(b, now, false);
+        if ((b.flags & kPartnerSeen) && b.character == e.part.character) {
+            b.head.count = e.part.head.count;
+            std::memcpy(b.item, e.part.item, sizeof b.item);
+        }
+        e.part = b;
+    }
+    write_extras(now.crc);
+    return true;
+}
+
+void store_extras(const State& now, bool quiet)
+{
+    VehBlob& vb = g_extras.veh;
+    OutfitBlob& ob = g_extras.out;
+    PartnerBlob& pb = g_extras.part;
     std::memset(&vb, 0, sizeof vb);
     std::memset(&ob, 0, sizeof ob);
+    std::memset(&pb, 0, sizeof pb);
     const auto i = inv();
     const auto ped = vise::game::Player::local(i).ped();
     if (cfg.personal_vehicles && ped.valid() && ped.exists()) {
         vb.head.count = static_cast<uint16_t>(capture_vehicles(vb, ped.coords()));
         keep_unfinished_vehicles(vb);
     }
-    seal_extra(vb, kVehMagic, veh_blob_used(vb.head.count), now.crc);
-    (void)g.ui.save_data_set(g.ui.ctx, kVehBlobName, g.generation, reinterpret_cast<const char*>(&vb),
-                             static_cast<uint32_t>(veh_blob_used(vb.head.count)));
     uint32_t items = 0;
     if (cfg.outfit && g_or.ph != OutPhase::idle && now.character == g_out_pending.character) {
         items = g_out_pending.head.count; // not on the player yet
@@ -1271,14 +1684,29 @@ void store_extras(const State& now)
     }
     ob.head.count = static_cast<uint16_t>(items);
     ob.character = now.character;
-    seal_extra(ob, kOutfitMagic, outfit_blob_used(items), now.crc);
-    (void)g.ui.save_data_set(g.ui.ctx, kOutfitBlobName, g.generation, reinterpret_cast<const char*>(&ob),
-                             static_cast<uint32_t>(outfit_blob_used(items)));
-    logf(VISE_LOG_INFO, "load where saved: saved %u vehicle(s) and %u outfit item(s)", vb.head.count, items);
+    if (partner_busy() && g_part_pending.character != now.character) { // not back yet: what was loaded still holds
+        pb = g_part_pending;
+        if (const int who = char_index(pb.character); who >= 0)
+            pb.boosts = g_char_boosts[who].on;
+    } else {
+        pb.head.count = static_cast<uint16_t>(capture_partner(pb, now, true));
+    }
+    write_extras(now.crc);
+    g_extras.valid = true;
+    g_extras.generation = g.generation;
+    g_extras.taken_ms = now_ms();
+    g_extras.character = now.character;
+    g_extras.x = now.px;
+    g_extras.y = now.py;
+    if (quiet)
+        return;
+    logf(VISE_LOG_INFO, "load where saved: saved %u vehicle(s) and %u outfit item(s), partner %s", vb.head.count, items,
+         pb.flags & kPartnerAlong ? (pb.flags & kPartnerInVehicle ? "with you in the vehicle" : "with you")
+         : pb.flags & kPartnerSeen ? "not with you" : "elsewhere");
 }
 
-// Takes the state now and makes it the payload the next save writes.
-bool store_state()
+// Takes the state now and makes it the payload the next save writes. `light`: the regular one between saves.
+bool store_state(bool light = false)
 {
     State now{};
     if (!capture(now))
@@ -1286,7 +1714,8 @@ bool store_state()
     if (g.ui.save_data_set(g.ui.ctx, kBlobName, g.generation, reinterpret_cast<const char*>(&now), sizeof now) !=
         VISE_OK)
         return false;
-    store_extras(now);
+    if (!light || !refresh_extras(now))
+        store_extras(now, light);
     return true;
 }
 
@@ -1317,7 +1746,7 @@ void bind_save_hooks()
         g.pause_key_count = 1;
     }
     logf(VISE_LOG_INFO, "load where saved: state is taken at saves (save hold %s, %d pause key(s)%s)",
-         g.hold ? "on" : "unavailable, every 2 s instead", g.pause_key_count, g.xinput ? " + controller Start" : "");
+         g.hold ? "on" : "unavailable", g.pause_key_count, g.xinput ? " + controller Start" : "");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1328,20 +1757,35 @@ void bind_save_hooks()
 // to the saved place, in the saved condition. One that somebody drives is left alone. The vehicle of the main block
 // waits until the main restore is through with it.
 
-void outfit_release()
+void lock_seat(bool on);
+void cover_off(int32_t ms);
+
+void outfit_release(OutfitRestore& o)
 {
-    if (g_or.coll >= 0)
-        (void)inv().invoke_void(N::MISC::_RELEASE_OUTFIT_COLLECTION, g_or.coll);
-    g_or.coll = -1;
-    g_or.have_req = false;
+    if (o.coll >= 0)
+        (void)inv().invoke_void(N::MISC::_RELEASE_OUTFIT_COLLECTION, o.coll);
+    o.coll = -1;
+    o.have_req = false;
 }
 
 void extras_reset()
 {
     g_xv = ExtraVehicles{};
-    outfit_release();
+    outfit_release(g_or);
+    outfit_release(g_partner_or);
     g_or = OutfitRestore{};
-    g_veh_valid = g_out_valid = false;
+    g_partner_or = OutfitRestore{};
+    lock_seat(false);
+    cover_off(0);
+    g_pr = PartnerRestore{};
+    g_details = Details{};
+    g_join_wanted = false;
+    for (Boost& e : g_boost) // they went with the old world
+        e.on = false;
+    for (CharBoosts& c : g_char_boosts)
+        c = CharBoosts{};
+    g_boosts_char = -1;
+    g_veh_valid = g_out_valid = g_part_valid = false;
 }
 
 void extras_start()
@@ -1481,95 +1925,111 @@ void extras_tick(double dt)
     }
 }
 
-void outfit_tick(double dt)
+// Puts `items` on `ped`; `who` starts the log lines.
+void outfit_run(OutfitRestore& o, double dt, NativeHandle ped, const uint64_t* items, uint32_t want, const char* who)
 {
-    if (g_or.ph == OutPhase::idle)
-        return;
     const auto i = inv();
-    const auto ped = vise::game::Player::local(i).ped();
-    if (!ped.valid() || !ped.exists())
-        return;
-    if (vise::game::Protagonist(i).get_character_hash() != g_out_pending.character) {
-        outfit_release();
-        g_or.ph = OutPhase::idle;
-        return;
-    }
-    g_or.t += dt;
-    switch (g_or.ph) {
+    o.t += dt;
+    switch (o.ph) {
     case OutPhase::wait: {
-        if (g_or.t < 2.0) // the game dresses the player itself first
+        if (o.t < 2.0) // the game dresses the player itself first
             return;
         const auto coll = i.try_call<int32_t>(N::MISC::_REQUEST_OUTFIT_COLLECTION);
         if (!coll.has_value()) {
-            logf(VISE_LOG_WARN, "load where saved: no outfit collection; the outfit is left as the game made it");
-            g_or.ph = OutPhase::idle;
+            logf(VISE_LOG_WARN, "load where saved: %sno outfit collection; the outfit is left as the game made it", who);
+            o.ph = OutPhase::idle;
             return;
         }
-        g_or.coll = *coll;
+        o.coll = *coll;
         uint32_t put = 0;
-        for (uint32_t k = 0; k < g_out_pending.head.count; ++k)
-            if (i.try_call<bool>(N::MISC::_INSERT_OUTFIT_COLLECTION_ITEM, g_or.coll, g_out_pending.item[k]).value_or(false))
+        for (uint32_t k = 0; k < want; ++k)
+            if (i.try_call<bool>(N::MISC::_INSERT_OUTFIT_COLLECTION_ITEM, o.coll, items[k]).value_or(false))
                 ++put;
-        const bool taken = put != 0u && i.try_call<bool>(kOutfitLoad, g_or.coll).value_or(false);
+        const bool taken = put != 0u && i.try_call<bool>(kOutfitLoad, o.coll).value_or(false);
         if (!taken) {
-            logf(VISE_LOG_WARN, "load where saved: the outfit was not taken (%u of %u items accepted); left as the game made it",
-                 put, g_out_pending.head.count);
-            outfit_release();
-            g_or.ph = OutPhase::idle;
+            logf(VISE_LOG_WARN, "load where saved: %sthe outfit was not taken (%u of %u items accepted); left as the game made it",
+                 who, put, want);
+            outfit_release(o);
+            o.ph = OutPhase::idle;
             return;
         }
-        if (put != g_out_pending.head.count)
-            logf(VISE_LOG_INFO, "load where saved: %u of %u outfit items are not available now and stay as they are", g_out_pending.head.count - put,
-                 g_out_pending.head.count);
-        g_or.ph = OutPhase::load;
-        g_or.t = 0.0;
+        if (put != want)
+            logf(VISE_LOG_INFO, "load where saved: %s%u of %u outfit items are not available now and stay as they are", who, want - put,
+                 want);
+        o.ph = OutPhase::load;
+        o.t = 0.0;
         return;
     }
     case OutPhase::load: {
-        if (!g_or.have_req) {
-            g_or.req = i.call<NativeHandle>(N::MISC::_GET_APPEARANCE_OF_OUTFIT_COLLECTION, g_or.coll);
-            g_or.have_req = true;
+        if (!o.have_req) {
+            o.req = i.call<NativeHandle>(N::MISC::_GET_APPEARANCE_OF_OUTFIT_COLLECTION, o.coll);
+            o.have_req = true;
         }
-        if (i.call<bool>(N::MISC::_HAS_OUTFIT_REQUEST_LOADED, g_or.req)) {
-            const bool ok = i.call<bool>(N::INVENTORY::_APPLY_INVENTORY_ITEM_TO_PED, ped.handle(), g_or.req, false);
-            outfit_release();
-            ++g_or.tries;
-            logf(VISE_LOG_INFO, "load where saved: outfit of %u item(s) put on (%s)", g_out_pending.head.count, ok ? "ok" : "refused");
-            g_or.ph = OutPhase::verify;
-            g_or.t = 0.0;
-        } else if (g_or.t > 8.0) {
-            logf(VISE_LOG_WARN, "load where saved: the outfit did not load in time; left as the game made it");
-            outfit_release();
-            g_or.ph = OutPhase::idle;
+        if (i.call<bool>(N::MISC::_HAS_OUTFIT_REQUEST_LOADED, o.req)) {
+            const bool ok = i.call<bool>(N::INVENTORY::_APPLY_INVENTORY_ITEM_TO_PED, ped, o.req, false);
+            outfit_release(o);
+            ++o.tries;
+            logf(VISE_LOG_INFO, "load where saved: %soutfit of %u item(s) put on (%s)", who, want, ok ? "ok" : "refused");
+            o.ph = OutPhase::verify;
+            o.t = 0.0;
+        } else if (o.t > 8.0) {
+            logf(VISE_LOG_WARN, "load where saved: %sthe outfit did not load in time; left as the game made it", who);
+            outfit_release(o);
+            o.ph = OutPhase::idle;
         }
         return;
     }
     case OutPhase::verify: {
-        if (g_or.t < 3.0)
+        if (o.t < 3.0)
             return;
         // The game may dress the player again after us: look once, and put the outfit on once more if it did.
         static uint64_t now_items[kMaxOutfitItems], saved_items[kMaxOutfitItems];
-        const uint32_t n = read_outfit_items(ped.handle(), now_items, kMaxOutfitItems);
-        const uint32_t want = g_out_pending.head.count;
-        std::memcpy(saved_items, g_out_pending.item, want * sizeof(uint64_t));
+        const uint32_t n = read_outfit_items(ped, now_items, kMaxOutfitItems);
+        std::memcpy(saved_items, items, want * sizeof(uint64_t));
         std::sort(saved_items, saved_items + want);
         bool same = n == want;
         if (same) {
             std::sort(now_items, now_items + n);
             same = std::equal(now_items, now_items + n, saved_items);
         }
-        if (same || n == UINT32_MAX || g_or.tries >= 2) {
-            logf(VISE_LOG_INFO, "load where saved: outfit %s", same ? "is as saved" : "differs from the saved one after the attempts");
-            g_or.ph = OutPhase::idle;
+        if (same || n == UINT32_MAX || o.tries >= 2) {
+            logf(VISE_LOG_INFO, "load where saved: %soutfit %s", who, same ? "is as saved" : "differs from the saved one after the attempts");
+            o.ph = OutPhase::idle;
             return;
         }
-        logf(VISE_LOG_INFO, "load where saved: the game changed the outfit (%u items, saved %u); putting it on again", n, want);
-        g_or.ph = OutPhase::wait;
-        g_or.t = 2.0;
+        logf(VISE_LOG_INFO, "load where saved: %sthe game changed the outfit (%u items, saved %u); putting it on again", who, n, want);
+        o.ph = OutPhase::wait;
+        o.t = 2.0;
         return;
     }
     default:
         return;
+    }
+}
+
+void outfit_tick(double dt)
+{
+    if (g_or.ph == OutPhase::idle && g_partner_or.ph == OutPhase::idle)
+        return;
+    const auto i = inv();
+    const uint32_t character = vise::game::Protagonist(i).get_character_hash();
+    if (g_or.ph != OutPhase::idle) {
+        const auto ped = vise::game::Player::local(i).ped();
+        if (character != g_out_pending.character) {
+            outfit_release(g_or);
+            g_or.ph = OutPhase::idle;
+        } else if (ped.valid() && ped.exists()) {
+            outfit_run(g_or, dt, ped.handle(), g_out_pending.item, g_out_pending.head.count, "");
+        }
+    }
+    if (g_partner_or.ph != OutPhase::idle) {
+        const vise::game::Ped ped(i, partner_ped(g_part_pending.character));
+        if (character == g_part_pending.character || !ped.valid() || !ped.exists()) {
+            outfit_release(g_partner_or);
+            g_partner_or.ph = OutPhase::idle;
+        } else {
+            outfit_run(g_partner_or, dt, ped.handle(), g_part_pending.item, g_part_pending.head.count, "partner: ");
+        }
     }
 }
 
@@ -1595,21 +2055,28 @@ void save_data_tick(double dt)
         g.veh = {};
         g.search_left = 0.0;
         g.hold_search_left = 0.0;
-        g.own_boosts = 0; // they went with the old world
         extras_reset();
         {
-            // The two other blocks are asked for here, at the very first tick, as the main one is.
+            // The other blocks are asked for here, at the very first tick, as the main one is.
             static VehBlob vb;
             static OutfitBlob ob;
+            static PartnerBlob pb;
             std::memset(&vb, 0, sizeof vb);
             std::memset(&ob, 0, sizeof ob);
+            std::memset(&pb, 0, sizeof pb);
             uint64_t g2 = 0;
-            uint32_t vsize = 0, osize = 0;
-            int32_t vpres = 0, opres = 0;
+            uint32_t vsize = 0, osize = 0, psize = 0;
+            int32_t vpres = 0, opres = 0, ppres = 0;
             const bool vok = g.ui.save_data_get(g.ui.ctx, kVehBlobName, &g2, reinterpret_cast<char*>(&vb), sizeof vb,
                                                 &vsize, &vpres) == VISE_OK && vpres == 1;
             const bool ook = g.ui.save_data_get(g.ui.ctx, kOutfitBlobName, &g2, reinterpret_cast<char*>(&ob),
                                                 sizeof ob, &osize, &opres) == VISE_OK && opres == 1;
+            const bool pok = g.ui.save_data_get(g.ui.ctx, kPartnerBlobName, &g2, reinterpret_cast<char*>(&pb),
+                                                sizeof pb, &psize, &ppres) == VISE_OK && ppres == 1;
+            g_part_valid = g.pending_valid && pok && partner_blob_ok(pb, psize, loaded.crc) &&
+                           char_index(pb.character) >= 0 && pb.character != loaded.character;
+            if (g_part_valid)
+                g_part_pending = pb;
             g_veh_valid = g.pending_valid && vok && veh_blob_ok(vb, vsize, loaded.crc);
             g_out_valid = g.pending_valid && ook && outfit_blob_ok(ob, osize, loaded.crc);
             if (g_veh_valid)
@@ -1637,6 +2104,32 @@ void save_data_tick(double dt)
             logf(VISE_LOG_INFO, "load where saved: state taken as the pause menu opens");
     }
 
+    // The pause menu may have come up without the mod seeing the key. In it the game's frame counter stands still while
+    // the ticks go on, and the world is as the save will hold it.
+    {
+        static int32_t frame = 0;
+        static uint64_t since = 0;
+        static uint32_t ticks = 0;
+        static bool taken = false;
+        const int32_t f = inv().call<int32_t>(N::MISC::GET_FRAME_COUNT);
+        if (f != frame) {
+            frame = f;
+            since = now_ms();
+            ticks = 0;
+            taken = false;
+        } else if (!taken && ++ticks >= 3u && now_ms() - since > 150u && !restoring && world_up()) {
+            taken = true;
+            if (store_state())
+                logf(VISE_LOG_INFO, "load where saved: state taken in the pause menu");
+        }
+    }
+    // Whatever asks for a save next, the state is never older than this.
+    g.capture_timer += dt;
+    if (g.capture_timer >= 1.0 && !restoring && world_up()) {
+        g.capture_timer = 0.0;
+        (void)store_state(true);
+    }
+
     // Autosaves and story saves: VISE holds the request a frame, the state is taken, then it goes.
     if (g.hold) {
         if (g.hold_cooldown > 0.0) {
@@ -1646,7 +2139,7 @@ void save_data_tick(double dt)
         const uint32_t queued = g.hold(400u); // lapses by itself if ticks stop (pause, loading)
         if (queued == UINT32_MAX) {
             g.hold = nullptr;
-            logf(VISE_LOG_WARN, "load where saved: VISE cannot hold game saves here; taking the state every 2 s");
+            logf(VISE_LOG_WARN, "load where saved: VISE cannot hold game saves here; the state taken every second is used");
         } else if (queued & 7u) {
             if (!restoring && world_up() && store_state())
                 logf(VISE_LOG_INFO, "load where saved: state taken for the game's %s",
@@ -1654,18 +2147,15 @@ void save_data_tick(double dt)
             (void)g.hold(0u); // release: VISE replays the request on its next tick
             g.hold_cooldown = 1.5;
         }
-        return;
-    }
-    // Fallback without the save hold.
-    g.capture_timer += dt;
-    if (g.capture_timer >= 2.0 && !restoring && world_up()) {
-        g.capture_timer = 0.0;
-        (void)store_state();
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Restore after a load
+
+void partner_start();
+void details_start();
+void cover_on();
 
 void ensure_saved_weapon(const vise::game::NativeInvoker& i, vise::NativeHandle ped_h, uint32_t weapon_hash)
 {
@@ -1693,44 +2183,71 @@ void set_boost(int b, NativeHandle ped, bool on)
     note_boost(b, ped.lo, ped.hi, on);
 }
 
-// The boosts the mod gave back end as the scripts would end them: by hunger or tiredness, death or arrest.
-// They stay with their character, and once a script switches one on it is the script's again.
-void boosts_tick()
+// Keeps account of each character's boosts. The ones the mod gave back end as the scripts would end them: by hunger
+// or tiredness, death or arrest. They stay with their character, and once a script switches one on it is the script's again.
+void boosts_tick(double dt)
 {
-    const uint32_t scripts = g_script_boosts.exchange(0);
-    const uint32_t conditions = g_conditions.exchange(0);
-    if (!g.own_boosts)
+    constexpr double kEvery = 0.25;
+    static double next = 0.0;
+    if ((next -= dt) > 0.0)
         return;
+    next = kEvery;
     const auto i = inv();
     const auto ped = vise::game::Player::local(i).ped();
-    if (!ped.valid() || !ped.exists())
+    if (s.loading.load() == 1 || !ped.valid() || !ped.exists())
         return;
-    if (vise::game::Protagonist(i).get_character_hash() != g.own_character) {
-        if (g.own_active) {
-            for (int b = 0; b < 3; ++b)
-                if ((g.own_boosts & (1u << b)) && !(scripts & (1u << b)))
-                    set_boost(b, g.own_ped, false);
-            g.own_active = false;
-        }
+    const int me = char_index(vise::game::Protagonist(i).get_character_hash());
+    if (me < 0)
         return;
-    }
-    g.own_boosts &= ~scripts;
-    uint32_t end = conditions;
+    const uint32_t scripts = g_script_boosts.exchange(0);
+    uint32_t ended[2] = {g_conditions[0].exchange(0), g_conditions[1].exchange(0)};
+    ended[me] |= g_conditions[2].exchange(0);
     if (i.call<bool>(N::PED::IS_PED_DEAD_OR_DYING, ped.handle(), true) ||
         i.call<bool>(N::PLAYER::IS_PLAYER_BEING_ARRESTED, ped.handle(), true))
-        end = 7u;
-    for (int b = 0; b < 3; ++b) {
-        const uint32_t bit = 1u << b;
-        if (!(g.own_boosts & bit))
-            continue;
-        if (g.own_active && (end & bit))
-            set_boost(b, ped.handle(), false);
-        else if (!g.own_active && !(end & bit))
-            set_boost(b, ped.handle(), true);
+        ended[me] = 7u;
+    if (g_boosts_char >= 0 && g_boosts_char != me) { // a switch: what has just gone off waits for them
+        CharBoosts& left = g_char_boosts[g_boosts_char];
+        left.on |= left.late;
+        left.late = 0u;
     }
-    g.own_ped = ped.handle();
-    g.own_active = true;
-    g.own_boosts &= ~end;
+    g_boosts_char = me;
+    CharBoosts& other = g_char_boosts[1 - me];
+    if (other.own_active) {
+        for (int b = 0; b < 3; ++b)
+            if ((other.own & (1u << b)) && !(scripts & (1u << b)))
+                set_boost(b, other.own_ped, false);
+        other.own_active = false;
+    }
+    other.own &= ~ended[1 - me];
+    other.on &= ~ended[1 - me];
+    CharBoosts& mine = g_char_boosts[me];
+    if (mine.own) {
+        mine.own &= ~scripts;
+        for (int b = 0; b < 3; ++b) {
+            const uint32_t bit = 1u << b;
+            if (!(mine.own & bit))
+                continue;
+            if (mine.own_active && (ended[me] & bit))
+                set_boost(b, ped.handle(), false);
+            else if (!mine.own_active && !(ended[me] & bit))
+                set_boost(b, ped.handle(), true);
+        }
+        mine.own_ped = ped.handle();
+        mine.own_active = true;
+        mine.own &= ~ended[me];
+    }
+    uint32_t now = 0;
+    for (int b = 0; b < 3; ++b)
+        if (g_boost[b].on.load() && g_boost[b].ped_lo.load() == ped.handle().lo && g_boost[b].ped_hi.load() == ped.handle().hi)
+            now |= 1u << b;
+    if (const uint32_t off = mine.on & ~now) {
+        mine.late |= off;
+        mine.late_left = 5.0;
+    } else if ((mine.late_left -= kEvery) <= 0.0) {
+        mine.late = 0u;
+    }
+    mine.late &= ~(now | ended[me]);
+    mine.on = now;
 }
 
 void restore_ped(const State& st)
@@ -1739,17 +2256,21 @@ void restore_ped(const State& st)
     const auto ped = vise::game::Player::local(i).ped();
     ped.set_heading_rad(st.heading);
     // Boosts first: they raise the most health and ability there can be.
-    g_conditions = 0;
+    for (auto& c : g_conditions)
+        c = 0u;
     g_script_boosts = 0;
-    g.own_boosts = 0;
-    for (int b = 0; b < 3; ++b)
-        if (cfg.boost[b] && (st.boosts & (1u << b)) && !g_boost[b].on.load()) {
-            set_boost(b, ped.handle(), true);
-            g.own_boosts |= 1u << b;
-        }
-    g.own_character = st.character;
-    g.own_ped = ped.handle();
-    g.own_active = true;
+    if (const int who = char_index(st.character); who >= 0) {
+        CharBoosts& mine = g_char_boosts[who];
+        mine = CharBoosts{};
+        for (int b = 0; b < 3; ++b)
+            if (cfg.boost[b] && (st.boosts & (1u << b)) && !g_boost[b].on.load()) {
+                set_boost(b, ped.handle(), true);
+                mine.own |= 1u << b;
+            }
+        mine.on = mine.own;
+        mine.own_ped = ped.handle();
+        mine.own_active = true;
+    }
     if (cfg.ability_meter && st.ability >= 0.0f && std::isfinite(st.ability)) { // the way the scripts carry it over a character switch
         (void)i.invoke_void(N::PLAYER::_SET_PLAYER_SPECIAL_ABILITY_METER, ped.handle(), int32_t{0}, 0.0f);
         (void)i.invoke_void(N::PLAYER::_CHANGE_PED_SPECIAL_ABILITY_METER, ped.handle(), int32_t{0},
@@ -1813,6 +2334,36 @@ Source vehicle_source(const State& st)
 
 // Whether the player is to be put into the vehicle. A save made in flight always seats: there is nowhere
 // else to stand.
+bool partner_was_driver()
+{
+    constexpr uint32_t kBoth = kPartnerAlong | kPartnerInVehicle;
+    return g_part_valid && (g_part_pending.flags & kBoth) == kBoth && g_part_pending.seat == -1;
+}
+
+// The driver's seat is kept for them: they are being brought back.
+bool partner_drives()
+{
+    return cfg.partner && partner_was_driver() && !(g.pending.flags & kAirborne) && g_pr.ph != PartnerPhase::done;
+}
+
+// The game moves a passenger without a driver over to the wheel. Not while the partner is on the way there.
+void lock_seat(bool on)
+{
+    if (on == g.seat_locked)
+        return;
+    const auto i = inv();
+    if (on) {
+        const auto ped = vise::game::Player::local(i).ped();
+        if (!ped.valid() || !ped.exists() || ped.get_config_flag(kStaysInSeat)) // set by a script: its business
+            return;
+        g.seat_locked_ped = ped.handle();
+    }
+    const vise::game::Ped ped(i, g.seat_locked_ped);
+    if (ped.valid() && ped.exists())
+        (void)ped.set_config_flag(kStaysInSeat, on);
+    g.seat_locked = on;
+}
+
 bool seat_player(const State& st)
 {
     return (st.flags & kInVehicle) != 0u && (cfg.sit_in_vehicle || (st.flags & kAirborne) != 0u);
@@ -1826,9 +2377,13 @@ int32_t warp_player(const vise::game::Vehicle& veh, const State& st)
     const auto i = inv();
     const int32_t passengers = i.call<int32_t>(N::VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, veh.handle());
     const bool unsure = st.seat == 0 && !(st.flags & kSeatExact);
-    const bool use_driver = (unsure || st.seat >= passengers || g.seat_tries >= 4) && !driver_seat_taken(veh);
+    const bool pilot = (st.flags & kAirborne) != 0u && partner_was_driver(); // nobody else can fly it at once
+    const bool use_driver = (pilot || ((unsure || st.seat >= passengers || g.seat_tries >= 4) && !partner_drives())) &&
+                            !driver_seat_taken(veh);
     const int32_t seat = use_driver ? -1 : st.seat;
     const auto ped = vise::game::Player::local(i).ped().handle();
+    if (seat != -1 && partner_drives())
+        lock_seat(true);
     if (g.seat_tries++ % 2 == 0)
         (void)veh.warp_ped_into(ped, seat);
     else
@@ -1841,6 +2396,24 @@ int32_t warp_player(const vise::game::Vehicle& veh, const State& st)
         veh.set_velocity(Vec3{st.vel_x, st.vel_y, st.vel_z});
     }
     return seat;
+}
+
+// A passenger without a driver would sit there for good: moves over. After a save made with somebody else at the wheel
+// who is not back.
+void take_the_wheel()
+{
+    if (!(g.pending.flags & kInVehicle) || !g.veh.valid())
+        return;
+    const auto i = inv();
+    const auto player = vise::game::Player::local(i);
+    const auto veh = player.current_vehicle(false);
+    if (!veh.valid() || !(veh.handle() == g.veh) || driver_seat_taken(veh))
+        return;
+    const auto seat = seat_of(veh, player.ped().handle());
+    if (!seat || *seat == -1)
+        return;
+    (void)i.invoke_void(N::PED::SET_PED_INTO_VEHICLE, player.ped().handle(), veh.handle(), int32_t{-1});
+    logf(VISE_LOG_INFO, "load where saved: nobody at the wheel; player moved over from seat %d", *seat);
 }
 
 // To the saved place, facing the same way.
@@ -1958,7 +2531,7 @@ void hold_tick(double dt)
         return;
     const Vec3 p = ped.coords();
     const float dx = p.x - st.px, dy = p.y - st.py;
-    if (dx * dx + dy * dy > 15.0f * 15.0f)
+    if (dx * dx + dy * dy > place_slack(st) * place_slack(st))
         return; // not placed yet
     ped.freeze_entity_position(true);
     g.held = true;
@@ -2012,8 +2585,8 @@ void restore_tick(double dt)
             return;
         }
         const float dx = st.px - s.sx, dy = st.py - s.sy;
-        if (dx * dx + dy * dy > 15.0f * 15.0f) {
-            logf(VISE_LOG_INFO, "load where saved: the mod state is from another save (%.0f m off); ignored",
+        if (dx * dx + dy * dy > place_slack(st) * place_slack(st)) {
+            logf(VISE_LOG_WARN, "load where saved: the mod state is from another save (%.0f m off); ignored",
                  std::sqrt(dx * dx + dy * dy));
             g.phase = Phase::done;
             return;
@@ -2029,6 +2602,7 @@ void restore_tick(double dt)
             return;
         }
         g.repair_armed = true; // this load is the mod's
+        cover_on();
         g.phase = Phase::settle;
         g.timer = 0.0;
         return;
@@ -2053,6 +2627,8 @@ void restore_tick(double dt)
         }
         restore_ped(st);
         extras_start();
+        partner_start();
+        details_start();
         logf(VISE_LOG_INFO, "load where saved: restored the saved state (health %d, boosts %u, weapon 0x%08X, time %02d:%02d)",
              st.health, st.boosts, st.weapon, st.clock_h, st.clock_m);
         if (st.flags & kHasVehicle)
@@ -2163,6 +2739,8 @@ void restore_tick(double dt)
                 logf(VISE_LOG_INFO, "load where saved: player in vehicle 0x%08X, seat %d (saved %d, attempt %d)", st.veh_id, *seat,
                      st.seat, g.seat_tries);
                 g.phase = Phase::done;
+                if (!partner_drives())
+                    take_the_wheel();
             }
             g.seat_seen = true;
             return;
@@ -2464,6 +3042,423 @@ void doors_tick(double dt)
     doors_unlock();
 }
 
+// ---------------------------------------------------------------------------------------------
+// The other story character comes back
+
+void partner_start()
+{
+    if (!g_part_valid)
+        return;
+    g_pr = PartnerRestore{};
+    g_pr.ph = PartnerPhase::wait;
+    if (!cfg.partner_state)
+        return;
+    uint32_t keep = 0;
+    for (int b = 0; b < 3; ++b)
+        keep |= cfg.boost[b] ? 1u << b : 0u;
+    CharBoosts& theirs = g_char_boosts[char_index(g_part_pending.character)];
+    theirs = CharBoosts{};
+    theirs.on = theirs.own = g_part_pending.boosts & keep; // switched on when the player switches to them
+}
+
+void partner_phase(PartnerPhase ph)
+{
+    g_pr.ph = ph;
+    g_pr.t = 0.0;
+}
+
+// `metres` to the left of `heading`.
+Vec3 beside(const Vec3& p, float heading, float metres)
+{
+    return Vec3{p.x - metres * std::cos(heading), p.y - metres * std::sin(heading), p.z};
+}
+
+// One attempt to put the partner into `seat`. The game ignores a ped sent to a seat that is taken, so a player who has
+// moved over to the partner's place goes back to their own first. False: somebody else sits there.
+bool send_partner_to_seat(const vise::game::Vehicle& veh, NativeHandle ped, int32_t seat)
+{
+    const auto i = inv();
+    const auto in_seat = [&](int32_t n) { return i.call<NativeHandle>(N::VEHICLE::GET_PED_IN_VEHICLE_SEAT, veh.handle(), n); };
+    const NativeHandle me = vise::game::Player::local(i).ped().handle();
+    const int32_t mine = g.pending.seat;
+    if (const NativeHandle there = in_seat(seat); there.valid() && !(there == ped)) {
+        if (!(there == me) || mine == seat || mine < -1)
+            return false;
+        lock_seat(true);
+        if (const NativeHandle in_mine = in_seat(mine); in_mine == ped) { // the two have changed places
+            const Vec3 p = veh.coords();
+            (void)i.invoke_void(N::TASK::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, true);
+            (void)vise::game::Ped(i, ped).set_coords_and_heading(beside(p, veh.heading_rad(), 2.5f), veh.heading_rad());
+        } else if (in_mine.valid()) {
+            return false;
+        }
+        (void)i.invoke_void(N::PED::SET_PED_INTO_VEHICLE, me, veh.handle(), mine);
+        logf(VISE_LOG_INFO, "load where saved: player back from the partner's seat %d to seat %d", seat, mine);
+    }
+    (void)i.invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped, veh.handle(), seat);
+    return true;
+}
+
+void partner_tick(double dt)
+{
+    if (!partner_busy())
+        return;
+    g_pr.t += dt;
+    g_pr.total += dt;
+    if ((g_pr.next -= dt) > 0.0)
+        return;
+    g_pr.next = 0.25;
+    const auto i = inv();
+    const PartnerBlob& b = g_part_pending;
+    const State& st = g.pending;
+    const auto player = vise::game::Player::local(i);
+    const auto me = player.ped();
+    if (!me.valid() || !me.exists())
+        return;
+    const vise::game::Protagonist who(i);
+    const char* const stop = !s.enabled.load()                              ? "exact load off"
+                             : mission_active()                              ? "a mission began"
+                             : who.get_character_hash() == b.character       ? "the player switched to them"
+                             : i.call<bool>(N::PED::IS_PED_DEAD_OR_DYING, me.handle(), true) ? "the player died"
+                                                                             : nullptr;
+    if (stop) {
+        g_join_wanted = false;
+        lock_seat(false);
+        g_pr.ph = PartnerPhase::done;
+        logf(VISE_LOG_INFO, "load where saved: partner left to the game: %s", stop);
+        return;
+    }
+    const NativeHandle character = who.query_perschar(b.character);
+    const vise::game::Ped ped(i, who.get_perschar_ped(character));
+    const bool here = ped.valid() && ped.exists();
+    // Seated with the player, or afoot. On the water and in the air there is nowhere to stand.
+    const bool afloat = (st.flags & kInVehicle) && (st.flags & (kAirborne | kOnWater));
+    const auto veh = player.current_vehicle(false);
+    const bool ride = (b.flags & kPartnerInVehicle) && veh.valid() && veh.handle() == g.veh && (g_pr.attempt == 0 || afloat);
+    const int32_t seat = b.seat == -1 && (st.flags & kAirborne) ? st.seat : b.seat;
+    const auto give_up = [&](const char* why) {
+        g_join_wanted = false;
+        logf(VISE_LOG_WARN, "load where saved: partner does not go along: %s", why);
+        partner_phase(PartnerPhase::state);
+        g_pr.attempt = 3;
+    };
+
+    switch (g_pr.ph) {
+    case PartnerPhase::wait:
+        // The vehicle first. A driver is not kept waiting until the player's seat is checked.
+        if (main_restore_busy() && g_pr.total < 30.0 && !(partner_drives() && g.phase == Phase::seat && ride))
+            return;
+        if (!cfg.partner || !(b.flags & kPartnerAlong)) {
+            partner_phase(PartnerPhase::state);
+            return;
+        }
+        if (partner_along()) {
+            logf(VISE_LOG_INFO, "load where saved: partner already goes along");
+            partner_phase(PartnerPhase::settle);
+            return;
+        }
+        // As the script checks before it lets them come: nobody with a better claim has them.
+        if (character.valid() && i.call<bool>(N::PERSCHAR::_CAN_PERSCHAR_OWNERSHIP_BE_CLAIMED, character, kPartnerOwner))
+            partner_phase(PartnerPhase::place);
+        else if (g_pr.t > 45.0)
+            give_up("the game needs them elsewhere");
+        return;
+    case PartnerPhase::place: {
+        const Vec3 mine = me.coords();
+        const float dx = b.x - mine.x, dy = b.y - mine.y;
+        const bool own_place = g_pr.attempt == 0 && !(b.flags & (kPartnerBeside | kPartnerInVehicle)) && dx * dx + dy * dy < 25.0f * 25.0f;
+        const float facing = me.heading_rad();
+        const Vec3 at = own_place ? Vec3{b.x, b.y, b.z} : beside(mine, facing, veh.valid() ? 2.5f : 1.5f);
+        if (!here) {
+            if (g_pr.t > 20.0) {
+                give_up("they did not appear");
+                return;
+            }
+            (void)i.invoke_void(N::PERSCHAR::_SET_PERSCHAR_POSITION, character, at);
+            (void)i.call<NativeHandle>(N::PERSCHAR::_FORCE_SPAWN_PERSCHAR, character);
+            return;
+        }
+        if (ride) {
+            g_pr.seat_tries = 0;
+            partner_phase(PartnerPhase::seat);
+            return;
+        }
+        if (afloat) {
+            give_up("no seat for them and nowhere to stand");
+            return;
+        }
+        (void)ped.set_coords_and_heading(at, own_place ? b.heading : facing);
+        (void)i.invoke_void(N::TASK::CLEAR_PED_TASKS_IMMEDIATELY, ped.handle(), false, true);
+        g_pr.offers = g_join_offers.load();
+        g_pr.sent = g_join_sent.load();
+        partner_phase(PartnerPhase::join);
+        return;
+    }
+    case PartnerPhase::seat: {
+        if (!here || !ride) {
+            partner_phase(PartnerPhase::place);
+            return;
+        }
+        if (const auto now = seat_of(veh, ped.handle()); now && *now == seat) {
+            logf(VISE_LOG_INFO, "load where saved: partner in the vehicle, seat %d", seat);
+            g_pr.offers = g_join_offers.load();
+            g_pr.sent = g_join_sent.load();
+            partner_phase(PartnerPhase::join);
+            return;
+        }
+        if (g_pr.seat_tries++ >= 12 || !send_partner_to_seat(veh, ped.handle(), seat)) {
+            logf(VISE_LOG_WARN, "load where saved: partner did not get into seat %d (%d attempt(s))", seat, g_pr.seat_tries);
+            if (afloat)
+                give_up("their seat is taken");
+            else {
+                g_pr.attempt = 1;
+                partner_phase(PartnerPhase::place);
+            }
+            return;
+        }
+        return;
+    }
+    case PartnerPhase::join: {
+        if (partner_along()) {
+            g_join_wanted = false;
+            logf(VISE_LOG_INFO, "load where saved: partner goes along again (attempt %d)", g_pr.attempt + 1);
+            partner_phase(PartnerPhase::settle);
+            return;
+        }
+        if (!here) {
+            partner_phase(PartnerPhase::place);
+            return;
+        }
+        const bool sent = g_join_sent.load() != g_pr.sent;
+        if (g_queue_callback && !sent) {
+            g_join_lo = ped.handle().lo;
+            g_join_hi = ped.handle().hi;
+            g_join_wanted = true;
+        }
+        if (g_pr.t < (sent ? 8.0 : 5.0))
+            return;
+        g_join_wanted = false;
+        logf(VISE_LOG_INFO, "load where saved: partner did not join, attempt %d (prompt offered %u time(s), %s, %s, %s)", g_pr.attempt + 1,
+             g_join_offers.load() - g_pr.offers, sent ? "answered" : "not answered", veh.valid() && seat_of(veh, ped.handle()) ? "seated" : "afoot",
+             i.call<bool>(N::ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY, me.handle(), ped.handle(), true, true) ? "in sight" : "out of sight");
+        if (++g_pr.attempt < 3 && g_queue_callback)
+            partner_phase(PartnerPhase::place);
+        else
+            give_up("they stand next to you, the game's own prompt takes them along");
+        return;
+    }
+    case PartnerPhase::settle: {
+        // Seated they stay; afoot although they rode along: into their seat.
+        const auto now = veh.valid() && here ? seat_of(veh, ped.handle()) : std::nullopt;
+        const bool rode = here && (b.flags & kPartnerInVehicle) && veh.valid() && veh.handle() == g.veh;
+        if (!rode || (now && *now == seat)) {
+            if (g_pr.t < 1.0)
+                return;
+            if (rode)
+                logf(VISE_LOG_INFO, "load where saved: partner stays in seat %d, player in seat %d", seat,
+                     seat_of(veh, me.handle()).value_or(-9));
+            partner_phase(PartnerPhase::state);
+            return;
+        }
+        if (g_pr.t > 5.0 || !send_partner_to_seat(veh, ped.handle(), seat)) {
+            logf(VISE_LOG_WARN, "load where saved: partner did not get into seat %d after joining", seat);
+            partner_phase(PartnerPhase::state);
+        }
+        return;
+    }
+    case PartnerPhase::state: {
+        if (g_pr.t < 1.0)
+            return;
+        lock_seat(false);
+        take_the_wheel(); // a driver who is not back
+        const bool wanted = cfg.partner_state && (b.flags & kPartnerSeen);
+        if (wanted && !here && g_pr.t < 20.0)
+            return;
+        g_pr.ph = PartnerPhase::done;
+        if (!wanted || !here)
+            return;
+        for (int32_t z = 0; z < 6; ++z)
+            if (cfg.armour && std::isfinite(b.armour[z]) && b.armour[z] > 0.0f &&
+                b.armour[z] > i.call<float>(N::PED::_GET_PED_ARMOUR_ON_BODY_PART, ped.handle(), z))
+                (void)ped.set_armour_zone(z, b.armour[z]);
+        if (cfg.health && b.health > 0)
+            (void)ped.set_health(std::min(b.health, ped.max_health()));
+        if (cfg.outfit && b.head.count) { // looked at first, changed only if it differs
+            g_partner_or = OutfitRestore{};
+            g_partner_or.ph = OutPhase::verify;
+            g_partner_or.t = 2.0;
+        }
+        logf(VISE_LOG_INFO, "load where saved: partner restored (health %d, boosts %u, %u outfit item(s))", b.health, b.boosts,
+             b.head.count);
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Camera, rounds in the weapon, roof, lights and doors
+
+void details_start()
+{
+    const State& st = g.pending;
+    g_details = Details{};
+    g_details.camera = cfg.camera && (st.flags & kHasCamera) && std::isfinite(st.cam_heading) && std::isfinite(st.cam_pitch);
+    g_details.clip = cfg.clip && cfg.weapon_in_hand && st.clip >= 0 && st.weapon != 0u && st.weapon != 0x5595784Fu;
+    g_details.vehicle = cfg.vehicle_details && (st.flags & kHasVehicle) != 0u;
+}
+
+void vehicle_details(const vise::game::Vehicle& veh, const State& st)
+{
+    const auto i = inv();
+    const NativeHandle h = veh.handle();
+    if (st.roof <= 1u && roof_of(h) <= 1u && roof_of(h) != st.roof)
+        (void)i.invoke_void(st.roof ? N::VEHICLE::LOWER_CONVERTIBLE_ROOF : N::VEHICLE::RAISE_CONVERTIBLE_ROOF, h, true);
+    if (st.lights <= 2u && i.call<uint32_t>(N::VEHICLE::_GET_HEADLIGHT_STATE, h) != st.lights)
+        (void)i.invoke_void(N::VEHICLE::_SET_HEADLIGHT_STATE_OF_VEHICLE, h, static_cast<int32_t>(st.lights), int32_t{0}, int32_t{0});
+    const int32_t doors = (st.flags & kAirborne) || veh.speed() > 1.0f ? 0 : door_count(h);
+    for (int32_t d = 0; d < doors; ++d)
+        if (std::isfinite(st.door[d]) && st.door[d] > 0.15f && st.door[d] <= 1.0f &&
+            !i.call<bool>(N::VEHICLE::IS_VEHICLE_DOOR_DAMAGED, h, d) &&
+            i.call<float>(N::VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO, h, d) < st.door[d] - 0.1f)
+            (void)i.invoke_void(N::VEHICLE::SET_VEHICLE_DOOR_CONTROL, h, d, int32_t{0}, st.door[d]);
+}
+
+void details_tick(double dt)
+{
+    Details& d = g_details;
+    if (!d.camera && !d.clip && !d.vehicle)
+        return;
+    const State& st = g.pending;
+    d.t += dt;
+    d.settled = main_restore_busy() ? 0.0 : d.settled + dt;
+    if (!s.enabled.load() || d.t > 60.0 || mission_active()) {
+        d = Details{};
+        return;
+    }
+    const auto i = inv();
+    const auto ped = vise::game::Player::local(i).ped();
+    if (!ped.valid() || !ped.exists())
+        return;
+    // The camera turns with what the player sits in, so then it waits for the seat.
+    if (d.camera && (seat_player(st) ? d.settled : d.t) > 0.15) {
+        d.camera = false;
+        (void)i.invoke_void(N::CAMERA::_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH, st.cam_heading, st.cam_pitch);
+    }
+    if (d.clip && d.t > 0.5) {
+        alignas(16) uint64_t guid[2]{};
+        if (vise::game::Weapon(i).current_weapon(ped.handle()).value_or(0u) == st.weapon && held_weapon_guid(ped.handle(), &guid[0])) {
+            d.clip = false;
+            const int32_t most = i.call<int32_t>(N::WEAPON::GET_MAX_AMMO_IN_CLIP, ped.handle(), st.weapon);
+            if (st.clip <= most && rounds_in_clip(ped.handle()) != st.clip)
+                (void)i.invoke_void(N::WEAPON::SET_AMMO_IN_CLIP, ped.handle(), &guid[0], st.clip);
+        } else if (d.t > 8.0) {
+            d.clip = false; // another weapon by now
+        }
+    }
+    if (d.vehicle && d.settled > 0.5) {
+        d.vehicle = false;
+        const vise::game::Vehicle veh(i, g.veh);
+        if (veh.valid() && veh.exists())
+            vehicle_details(veh, st);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The screen stays black, and the player's hands off, until everything is in its place
+//
+// A fade request of the game has an owner; this one goes by the mod's own name and leaves the game's alone. It starts
+// only after the game has shown the world, so nothing of the game's own load waits for it, and never lasts longer than
+// kCoverMost.
+
+constexpr uint32_t kCoverOwner = joaat("load_where_saved");
+constexpr int32_t kFadeLayer = 21; // as every script passes it
+constexpr double kCoverMost = 10.0;
+constexpr const char* kCoveredControls[] = {
+    "input_move_lr", "input_move_ud", "input_move_up_only", "input_move_down_only", "input_move_left_only", "input_move_right_only",
+    "input_look_lr", "input_look_ud", "input_sprint", "input_jump", "input_duck", "input_enter", "input_veh_exit",
+    "input_veh_accelerate", "input_veh_brake", "input_veh_move_lr", "input_veh_move_ud", "input_veh_handbrake", "input_veh_horn",
+    "input_veh_attack", "input_veh_aim", "input_attack", "input_aim", "input_reload", "input_cover", "input_melee_attack_light",
+    "input_melee_attack_heavy", "input_phone", "input_open_wheel_menu", "input_character_wheel", "input_select_weapon",
+    "input_context", "input_context_y", "input_special_ability", "input_frontend_pause", "input_frontend_pause_alternate"};
+
+struct Cover {
+    bool on = false;
+    double t = 0.0, ready = 0.0;
+    uint32_t notice = 0;
+};
+Cover g_cover;
+
+void cover_on()
+{
+    if (!cfg.cover || g_cover.on)
+        return;
+    g_cover = Cover{};
+    g_cover.on = inv().invoke_void(N::CAMERA::_INITIATE_SCREEN_FADE_OUT, static_cast<int32_t>(kCoverOwner), int32_t{0}, int32_t{0},
+                                   int32_t{0}, int32_t{0}, false, int32_t{0}, kFadeLayer);
+    if (!g_cover.on || !g.ui_ok || !g.ui.notice_show)
+        return;
+    const bool russian = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_RUSSIAN;
+    const char* const text = russian ? "\xD0\x92\xD0\xBE\xD0\xB7\xD0\xB2\xD1\x80\xD0\xB0\xD1\x89\xD0\xB0\xD0\xB5\xD0\xBC "
+                                       "\xD0\xB2\xD1\x81\xD0\xB5 \xD0\xBD\xD0\xB0 \xD1\x81\xD0\xB2\xD0\xBE\xD0\xB8 "
+                                       "\xD0\xBC\xD0\xB5\xD1\x81\xD1\x82\xD0\xB0" // "Everything goes back to its place"
+                                     : "Putting everything back";
+    if (g.ui.notice_show(g.ui.ctx, VISE_GAMEUI_NOTICE_TIP, "", text, 0, static_cast<float>(kCoverMost), nullptr, 0, &g_cover.notice) != VISE_OK)
+        g_cover.notice = 0;
+}
+
+void cover_off(int32_t ms)
+{
+    if (!g_cover.on)
+        return;
+    g_cover.on = false;
+    (void)inv().invoke_void(N::CAMERA::_REVOKE_SCREEN_FADE_OUT, kCoverOwner, ms, kFadeLayer);
+    if (g_cover.notice && g.ui_ok && g.ui.notice_cancel)
+        (void)g.ui.notice_cancel(g.ui.ctx, g_cover.notice);
+}
+
+// What is still moving about, or nullptr.
+const char* still_restoring()
+{
+    if (main_restore_busy())
+        return "the player's vehicle";
+    if (g.pending.flags & kAirborne) // it flies: the controls are needed now
+        return nullptr;
+    if (g_xv.active && kExtraVehiclesWindow - g_xv.left < 1.2)
+        return "parked vehicles";
+    if (partner_busy() && cfg.partner && (g_part_pending.flags & kPartnerAlong))
+        return "the partner";
+    if (g_or.ph == OutPhase::wait || g_or.ph == OutPhase::load)
+        return "clothes";
+    if (g_partner_or.ph == OutPhase::wait || g_partner_or.ph == OutPhase::load || (g_partner_or.ph == OutPhase::verify && g_partner_or.tries == 0))
+        return "the partner's clothes";
+    return g_details.camera || g_details.vehicle ? "details" : nullptr;
+}
+
+void cover_tick(double dt)
+{
+    if (!g_cover.on)
+        return;
+    g_cover.t += dt;
+    const char* const left = still_restoring();
+    g_cover.ready = left ? 0.0 : g_cover.ready + dt;
+    if (s.loading.load() == 1 || g_cover.ready > 0.25 || g_cover.t > kCoverMost) {
+        cover_off(500);
+        logf(VISE_LOG_INFO, "load where saved: screen shown after %.1f s%s%s", g_cover.t, left ? ", not waiting any longer for " : "", left ? left : "");
+        return;
+    }
+    static const auto controls = [] {
+        std::array<uint32_t, std::size(kCoveredControls)> h{};
+        for (size_t k = 0; k < h.size(); ++k)
+            h[k] = joaat(kCoveredControls[k]);
+        return h;
+    }();
+    const auto i = inv();
+    for (const uint32_t c : controls) // holds for one frame
+        (void)i.invoke_void(N::PAD::DISABLE_CONTROL_ACTION, int32_t{0}, c, true);
+}
+
 void VISE_CALL on_tick(void*, double dt)
 {
     if (!std::isfinite(dt) || dt < 0.0 || dt > 5.0)
@@ -2480,9 +3475,12 @@ void VISE_CALL on_tick(void*, double dt)
     repair_tick(); // before the restore seats the player
     restore_tick(dt);
     extras_tick(dt);
+    partner_tick(dt);
     outfit_tick(dt);
+    details_tick(dt);
     doors_tick(dt);
-    boosts_tick();
+    boosts_tick(dt);
+    cover_tick(dt);
     if (g.rearm_weapon) {
         g.rearm_left -= dt;
         if (!s.enabled.load() || !g.pending_valid || g.rearm_left <= 0.0 || !window_open()) {
@@ -2651,11 +3649,24 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         st_boost = api.register_hook(kConditionRva, &on_condition, &g.orig_condition, &g.h_condition, kConditionStart);
     if (st_boost != VISE_OK)
         logf(VISE_LOG_WARN, "load where saved: boosts are not kept: %s", why(st_boost));
+    // Without these the partner is still put next to the player, whose press of the prompt then takes them along.
+    auto st_prompt = !cfg.partner || bind_prompt_functions() ? VISE_OK : VISE_ERR_NOT_FOUND;
+    if (cfg.partner && st_prompt == VISE_OK)
+        st_prompt = api.register_hook(kPromptGroupRva, &on_prompt_group, &g.orig_prompt_group, &g.h_prompt_group, kPromptGroupStart);
+    if (cfg.partner && st_prompt == VISE_OK)
+        st_prompt = api.register_hook(kPromptOptionRva, &on_prompt_option, &g.orig_prompt_option, &g.h_prompt_option, kPromptOptionStart);
+    if (cfg.partner && st_prompt == VISE_OK)
+        st_prompt = api.register_hook(kPromptGrantRva, &on_prompt_grant, &g.orig_prompt_grant, &g.h_prompt_grant, kPromptGrantStart);
+    if (st_prompt != VISE_OK) {
+        g_queue_callback = nullptr;
+        logf(VISE_LOG_WARN, "load where saved: the partner has to be taken along by hand: %s", why(st_prompt));
+    }
     (void)api.register_tick(&on_tick, nullptr, &g.tick);
-    logf(VISE_LOG_INFO, "load where saved %s: ready (exact load %s, log_events %d, hooks: spawn ok, inventory %s, vehicles %s, boosts %s)",
+    logf(VISE_LOG_INFO, "load where saved %s: ready (exact load %s, log_events %d, hooks: spawn ok, inventory %s, vehicles %s, boosts %s, partner %s)",
          kModVersion, s.enabled.load() ? "on" : "off", g_log_events,
          (st_rm1 == VISE_OK && st_rm2 == VISE_OK && st_cnt == VISE_OK) ? "ok" : "PARTIAL",
-         st_veh == VISE_OK ? "ok" : "OFF", st_boost == VISE_OK ? "ok" : "OFF");
+         st_veh == VISE_OK ? "ok" : "OFF", st_boost == VISE_OK ? "ok" : "OFF",
+         st_prompt == VISE_OK ? "ok" : "BY HAND");
     char off[400]{};
     size_t len = 0;
     for (const ConfigKey& k : kConfigKeys)

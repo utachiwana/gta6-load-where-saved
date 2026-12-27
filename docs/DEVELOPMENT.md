@@ -51,8 +51,30 @@ save loads (build 1.0.2.1). The game's memory is not edited.
 
 When you save, the mod records: position, facing, health, boosts, focus meter, armour, weapon in hand, waypoint, time, weather and the nearby vehicle (which one, position, movement, condition, whether you were in it). This goes into a **separate named block** of the save file (VISE save data). Two more blocks go next to it (`load-where-saved-vehicles`: every vehicle the game keeps around you, the nearby one included, by its id, with place and condition; `load-where-saved-outfit`: the items of your outfit collection). They carry the main block's crc and are used only when it matches. After a load the vehicles are looked for by id for 20 s and moved to the saved place if they stand more than 1 m away from it or face another way (not farther than 400 m from you, the ground there may not be loaded; at most 4 times; never one that somebody drives). A save made during those 20 s keeps the loaded record of every vehicle that is not in its place yet; the outfit is put on 2 s after the load through VISE's outfit collection natives, checked 3 s later and put on once more if the game changed it. The game does not read blocks it does not know and keeps them untouched, so saves are fully compatible with and without the mod.
 
-- **Manual saves:** recorded the moment the pause menu opens (Esc or controller Start), because the world is frozen while the game saves.
-- **Autosaves / story saves:** VISE (through ViceHook) holds the save request for a moment, the mod records the state, then the save continues. Without that hook the mod records the state every 2 seconds instead.
+- **Manual saves:** recorded the moment the pause menu opens, because the world is frozen while the game saves. The mod asks the game's own control (`INPUT_FRONTEND_PAUSE`, any device), the keys in `pause_keys` and XInput's Start. If all three miss it, the menu gives itself away: `GET_FRAME_COUNT` stands still while the ticks go on, and the state is taken then (`state taken in the pause menu` in the log).
+- **Autosaves / story saves:** VISE (through ViceHook) holds the save request for a moment, the mod records the state, then the save continues.
+- **In between:** once a second, so that a save nobody announced is never far behind. Only the player, their vehicle and the partner's place are read then; parked vehicles and clothes are looked at once a minute, or after 300 m.
+
+Version 3 of the main block adds the camera, the rounds in the clip and the roof, lights and doors of the vehicle. Blocks of version 1 and 2 are still read.
+
+## The partner (`keep_partner=1`)
+
+The game does not write to a save that the other story character goes along with the player. It is a mode of a script object (`gamemodes.story000`, `type_0CD268DA607DA296`), and after a load it is off. `_SET_IS_SWITCH_PARTNER_ACTIVE` alone does not start it: the follow behaviour lives in the script.
+
+What starts it is the script's own prompt next to the partner (`func_43FF72`, then `func_37C2CF`: closer than 30 m, in sight, and no other script has a better claim on the character). The mod uses that path:
+
+1. A fourth block, `load-where-saved-partner`, keeps whether they went along, their place or seat, health, armour, boosts and clothes. `_IS_SWITCH_PARTNER_ACTIVE` tells the first.
+2. After the load, when the vehicle is back and the player is in it, the mod asks `_CAN_PERSCHAR_OWNERSHIP_BE_CLAIMED(character, 15)`, as the script does, spawns the character if needed and puts them in their seat or their place.
+3. Three hooks find the prompt: `_REGISTER_INTERACTION_GROUP` (kind `0xE9046CE3` on the partner's ped), `_ADD_INTERACTION_OPTION` (kind `0xB001E5ED` in that group) and `_GRANT_INTERACTION`. The group can hold a second option of the same kind, which hands over an item; the script never grants that one.
+4. At the next grant the mod reads the callback the script has registered with the option and puts it into the queue of the script's thread with the engine's own function (`0x00AEC460`). The game does the rest.
+
+If they have not joined after 5 s (8 s when the prompt was answered), they are moved next to the player and the mod tries again, 3 times in all. After that they are left there, and the player can press the prompt.
+
+The game moves a passenger over to the wheel when the driver's seat is empty, and ignores `SET_PED_INTO_VEHICLE` for a seat that is taken. So while a driving partner is on the way, the mod sets ped config flag 51 (no auto-shuffle) on the player. If the player is at the wheel anyway, they go back to their own seat first.
+
+A partner who flew the aircraft does not get the controls back at once, so the player takes them and the partner gets the player's seat.
+
+Boosts are on only for the character who is played. The mod remembers the other one's bits at a switch and switches them on when the player next switches to them.
 
 ## Repaired vehicles (`restore_vehicle_damage=0`)
 
@@ -70,9 +92,13 @@ When the loading screen is gone and the world is up, the mod checks the saved bl
 
 The boosts are switched on with the game's own calls and end as usual: hunger, tiredness, death or arrest.
 
-The block is ignored if: exact load is off, the load was not placed by the mod (mission checkpoint, home bed), the block's position is more than 15 m from the game's save position, it is for the other character, a mission is running, or its checksum is wrong.
+The block is ignored if: exact load is off, the load was not placed by the mod (mission checkpoint, home bed), the block's position is more than 15 m from the game's save position (more in a fast vehicle: 1.5 s of its speed), it is for the other character, a mission is running, or its checksum is wrong.
 
 **Safety net:** if the game still put you more than 5 m away from the saved position (it sometimes tries its home spawn first), the mod moves you back to the exact saved spot and logs it.
+
+## The black screen (`cover_screen=1`)
+
+`_INITIATE_SCREEN_FADE_OUT` takes the name of its owner, so the mod's request and the game's do not touch each other. It is made when the game itself has shown the world, not earlier: the game's load may wait for a visible screen. While it lasts, `DISABLE_CONTROL_ACTION` is called every frame. It ends when the vehicle, the partner, the clothes and the camera are done, after 10 s at the latest, and at once when an aircraft in flight has its pilot. The log says how long it took: `screen shown after N s`, with `not waiting any longer for ...` when the time ran out.
 
 ## Doors (`unlock_exit_doors=1`)
 
@@ -97,7 +123,7 @@ All lines start with `load where saved`.
 
 | Line | Meaning |
 | --- | --- |
-| `load where saved 1.2.1: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok` means all game functions were found. |
+| `load where saved 1.3.0: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok, partner ok` means all game functions were found. |
 | `switched off in the ini: ...` | The switches you set to `0`, or `nothing`. |
 | `no hook on ...: the function starts with other bytes` | Not game build 1.0.2.1. The mod stays off. |
 | `save loaded (generation N): it carries the mod's state` | The loaded save has the mod's block. |
@@ -121,6 +147,18 @@ All lines start with `load where saved`.
 | `doors: interior N, A door(s) near, B exit(s) (to the street), C locked` | Doors around the player after a load indoors; written when the numbers change. |
 | `doors: 0x... unlocked` | That door was locked and is open now. `(strong request)`: the first request did not help. `stays locked`: neither did; worth reporting. |
 | `doors: done (...)` | The mod no longer looks after the doors. |
+| `saved ..., partner with you` | The partner's part of a save: `with you`, `with you in the vehicle`, `not with you`, or `elsewhere` (not in the world). |
+| `partner goes along again (attempt K)` | They joined. |
+| `partner did not join, attempt K (prompt offered N time(s), answered, seated, in sight)` | The mod tries again next to the player. |
+| `partner in the vehicle, seat N` | Seated before joining. |
+| `player back from the partner's seat N to seat M` | The game had moved the player over. |
+| `partner stays in seat N, player in seat M` | Checked after joining. |
+| `partner did not get into seat N ...` | Worth reporting. |
+| `partner does not go along: ...` | Why the mod gave up. Worth reporting. |
+| `partner left to the game: ...` | A mission, a death or a switch of characters came first. |
+| `partner restored (...)` | Their health, boosts and number of outfit items in the save. `partner: outfit ...` lines follow. |
+| `nobody at the wheel; player moved over from seat N` | The saved driver is not there. |
+| `the partner has to be taken along by hand: ...` | The prompt's functions were not found. |
 | `made a new vehicle in place of the saved one` | The game did not keep that vehicle; the mod created one. |
 | `the game did not bring vehicle 0x... back` | Expected for a stolen vehicle with `keep_stolen_vehicles=0`; otherwise worth reporting. |
 | `player was at (...), N m from the saved spot; moving back` | The safety net moved you. Worth reporting with the log. |

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.1-ff2e88?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.3.0-ff2e88?style=for-the-badge">
   <img alt="game build" src="https://img.shields.io/badge/GTA%20VI%20build-1.0.2.1-ff9a5a?style=for-the-badge">
   <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9%2B-7a8bff?style=for-the-badge">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ff0d0?style=for-the-badge">
@@ -34,7 +34,7 @@
 
 |  |  |
 | --- | --- |
-| Mod version | **1.2.1** |
+| Mod version | **1.3.0** |
 | Game build | **1.0.2.1** |
 | Launcher | **VODKA 0.8 or newer** |
 | Required | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9 or newer** |
@@ -61,6 +61,7 @@ With **Load Where Saved**
 - **Your vehicles are where you parked them**, dents and all, across the map or in the impound.
 - **The vehicle you stole is still there.**
 - **Saved behind the wheel, on a boat or mid-air?** You carry on from there.
+- **Your partner is still with you**, next to you or in the same vehicle, at the wheel if they were driving.
 - **Saved in a shop?** If the way out is locked after the load, the mod opens it.
 
 It works with manual saves, autosaves and story saves, and [everything above can be switched on or off](#-settings). Your save files stay normal. You can remove the mod at any time and the saves still load.
@@ -82,7 +83,7 @@ When a load is *not* a plain "continue from where you saved" (mission checkpoint
 
 ### A. Ready-made release
 
-1. Download `load-where-saved-v1.2.1.zip` from the [Releases](../../releases/latest) page.
+1. Download `load-where-saved-v1.3.0.zip` from the [Releases](../../releases/latest) page.
 2. Close the game and extract the ZIP into your VODKA folder, the one with `vodka.exe`.
 
 ### B. Build from source
@@ -91,7 +92,7 @@ See [Building from source](#-building-from-source).
 
 ### Step 3. Check
 
-Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.2.1: ready`. Then make a new save.
+Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.3.0: ready`. Then make a new save.
 
 Before the first start it is worth copying your saves from `%APPDATA%\app.skuza.vodka\data\<profile>\saves`.
 
@@ -123,6 +124,7 @@ The settings are in `<VODKA folder>\plugins\load-where-saved.ini`. `1` is on, `0
 | `keep_stolen_vehicles` | Stolen and borrowed vehicles you used do not disappear. | The game drops them on load. |
 | `restore_vehicle_damage` | Vehicle damage is as it was. | No damage. |
 | `sit_in_vehicle` | If you saved sitting in a vehicle, you sit in it again. | You stand next to it. |
+| `restore_vehicle_details` | The convertible roof, the lights and open doors are as they were. | The game decides. |
 
 When the game moves your own vehicle (`keep_personal_vehicles=0`), it repairs it itself, whatever `restore_vehicle_damage` says.
 
@@ -137,6 +139,15 @@ The two `keep_` switches do not depend on each other:
 
 With `0` and `1` only the last stolen vehicle comes back, without its paint and tuning.
 
+**Partner** (the other main character, when they go along with you)
+
+| Key | `1` (default) | `0` |
+| --- | --- | --- |
+| `keep_partner` | They go along with you again. | They go their own way after a load. |
+| `restore_partner_state` | Their health, armour, boosts and clothes are as they were. | The game decides. |
+
+Their health, armour and clothes also follow the switches for yours below. With `restore_armour=0`, for example, nobody gets their armour back.
+
 **Character**
 
 | Key | `1` (default) | `0` |
@@ -146,6 +157,7 @@ With `0` and `1` only the last stolen vehicle comes back, without its paint and 
 | `restore_health` | Health as it was. | The game decides. |
 | `restore_armour` | Body armour comes back. | The game decides. |
 | `restore_weapon_in_hand` | You hold the weapon you held. | The game decides. |
+| `restore_ammo_in_clip` | That weapon has as many rounds loaded as before. | The game decides. |
 | `keep_health_boost` | Health boost comes back. | Lost on load. |
 | `keep_stamina_boost` | Stamina boost comes back. | Lost on load. |
 | `keep_focus_boost` | Focus boost comes back. | Lost on load. |
@@ -155,6 +167,7 @@ With `0` and `1` only the last stolen vehicle comes back, without its paint and 
 
 | Key | `1` (default) | `0` |
 | --- | --- | --- |
+| `restore_camera` | The camera looks where it looked. | The game decides. |
 | `restore_waypoint` | The map waypoint comes back. | No waypoint. |
 | `restore_time` | Time of day as saved. | The game decides. |
 | `restore_weather` | Weather as saved. | The game decides. |
@@ -164,6 +177,7 @@ With `0` and `1` only the last stolen vehicle comes back, without its paint and 
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `cover_screen` | `1` | After a load the screen stays black for a few seconds, until you, your vehicle and your partner are in place. `0` shows it all at once. |
 | `pause_keys` | `0x1B` | Keys that open the pause menu, if you have moved it from Esc. |
 | `log_events` | `1` | How detailed `vise.log` is, from `0` to `2`. |
 
@@ -171,6 +185,8 @@ With `0` and `1` only the last stolen vehicle comes back, without its paint and 
 
 - Game build 1.0.2.1 only.
 - Wanted level and drunkness are not restored.
+- If your partner does not join by themselves, they stand next to you and the game's own prompt takes them along.
+- If the driver was somebody else and is not back after the load, you take the wheel.
 - If the game does not keep the vehicle you sat in, the mod creates the same model without its paint and tuning.
 - If you switch off keeping the kind of vehicle you were flying, a save made in flight loads you in mid-air.
 - Mods that change how the game loads may conflict with this one.
