@@ -56,13 +56,14 @@ With **Load Where Saved**
 - **You are where you were**, facing the same way. No waking up against a wall.
 - **Your weapons and items are still on you.**
 - **You wear what you wore**, mask, glasses and cap included.
-- **Health, armour, boosts and the weapon in your hands** are as you left them.
-- So are the **map waypoint, the time of day and the weather**.
-- **Your vehicles are where you parked them**, dents and all, across the map or in the impound.
+- **Health, armour, boosts and the weapon in your hands** are as you left them, down to the rounds in the clip.
+- So are the **map waypoint, the time of day, the weather and the direction of the camera**.
+- **Your vehicles are where you parked them**, dents and all, across the map or in the impound. The one you used last also keeps its lights, open doors and convertible roof.
 - **The vehicle you stole is still there.**
 - **Saved behind the wheel, on a boat or mid-air?** You carry on from there.
-- **Your partner is still with you**, next to you or in the same vehicle, at the wheel if they were driving.
+- **Your partner is still with you**, next to you or in the same vehicle, at the wheel if they were driving. Their health, armour, boosts and clothes are kept too.
 - **Saved in a shop?** If the way out is locked after the load, the mod opens it.
+- **You do not see things jump into place.** The screen stays black for a few seconds until everything is where it was.
 
 It works with manual saves, autosaves and story saves, and [everything above can be switched on or off](#-settings). Your save files stay normal. You can remove the mod at any time and the saves still load.
 
@@ -102,7 +103,7 @@ To remove the mod, delete `load-where-saved.asi` and `load-where-saved.ini` from
 
 Save and load as usual.
 
-Saves made before you installed the mod also load in place, but health, clothes, vehicles, time and the rest exist only in saves made with the mod. After an update, make a new save once.
+Saves made before you installed the mod also load in place, but health, clothes, your partner, vehicles, time and the rest exist only in saves made with the mod. After an update, make a new save once.
 
 <img src="assets/divider.svg" alt="" width="100%">
 
@@ -178,7 +179,7 @@ Their health, armour and clothes also follow the switches for yours below. With 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `cover_screen` | `1` | After a load the screen stays black for a few seconds, until you, your vehicle and your partner are in place. `0` shows it all at once. |
-| `pause_keys` | `0x1B` | Keys that open the pause menu, if you have moved it from Esc. |
+| `pause_keys` | `0x1B` | Keyboard keys that open the pause menu, if you have moved it from Esc. Controllers need no setting. |
 | `log_events` | `1` | How detailed `vise.log` is, from `0` to `2`. |
 
 ## 🧩 Limitations
