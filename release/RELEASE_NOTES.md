@@ -1,8 +1,14 @@
-### Fixed since 1.2.0
-- Loading a save made in a kayak could leave you in the water next to it (#2).
-- A driver could be saved as a passenger. You are back at the wheel now, with older saves too.
-- After a load the mod checks that you are in your seat and tries again if you are not. An aircraft saved in flight gets its height and speed back with each try.
-- Boats that drift a little are no longer moved back over and over.
+## Changes since 1.2.0
+
+### Vehicles
+- Fixed: you could load next to your vehicle instead of in it. This covers cars, motorcycles, watercraft, helicopters and planes.
+- Fixed: a driver could be saved as a passenger. Older saves with this mistake load with you at the wheel.
+- After a load the mod checks that you are in your seat and tries again if you are not.
+- Aircraft saved in flight get their height and speed back with each of these tries.
+- Watercraft that drift a little are no longer moved back over and over.
+
+### Log
+- `vise.log` shows which seat you were put in and whether it worked.
 
 **Updating from 1.2.0:** close the game and replace `plugins\load-where-saved.asi`. Your ini and saves stay as they are.
 
