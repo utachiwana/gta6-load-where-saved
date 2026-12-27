@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.0-ff2e88?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.2.1-ff2e88?style=for-the-badge">
   <img alt="game build" src="https://img.shields.io/badge/GTA%20VI%20build-1.0.2.1-ff9a5a?style=for-the-badge">
   <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9.1%2B-7a8bff?style=for-the-badge">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ff0d0?style=for-the-badge">
@@ -34,7 +34,7 @@
 
 |  |  |
 | --- | --- |
-| Mod version | **1.2.0** |
+| Mod version | **1.2.1** |
 | Game build | **1.0.2.1** |
 | Launcher | **VODKA** |
 | Required | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9.1 or newer** |
@@ -82,7 +82,7 @@ When a load is *not* a plain "continue from where you saved" (mission checkpoint
 
 ### A. Ready-made release
 
-1. Download `load-where-saved-v1.2.0.zip` from the [Releases](../../releases/latest) page.
+1. Download `load-where-saved-v1.2.1.zip` from the [Releases](../../releases/latest) page.
 2. Close the game and extract the ZIP into your VODKA folder, the one with `vodka.exe`.
 
 ### B. Build from source
@@ -91,7 +91,7 @@ See [Building from source](#-building-from-source).
 
 ### Step 3. Check
 
-Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.2.0: ready`. Then make a new save.
+Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.2.1: ready`. Then make a new save.
 
 Before the first start it is worth copying your saves from `%APPDATA%\app.skuza.vodka\data\<profile>\saves`.
 

@@ -1,4 +1,4 @@
-// Load Where Saved 1.2.0 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
+// Load Where Saved 1.2.1 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
 //
 // With "Exact load" on, loading a story save puts the player back exactly as they were when the
 // save was made: same spot and facing, no respawn anim scene, same health, boosts, weapon in hand, time
@@ -49,6 +49,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 namespace {
 
@@ -56,7 +57,7 @@ using vise::NativeHandle;
 using vise::Vec3;
 namespace N = vise::natives;
 
-constexpr char kModVersion[] = "1.2.0";
+constexpr char kModVersion[] = "1.2.1";
 
 // ---------------------------------------------------------------------------------------------
 // Game function hooks (byte-verified handlers of build 1.0.2.1)
@@ -210,7 +211,8 @@ enum : uint32_t {
     kAirborne = 8u, // the aircraft
     kOnWater = 16u, // the vehicle
     kEngineOn = 32u,
-    kHasWaypoint = 64u
+    kHasWaypoint = 64u,
+    kSeatExact = 128u // `seat` is the seat the player was in; without it (before 1.2.1) 0 can also mean the driver
 };
 
 #pragma pack(push, 1)
@@ -375,7 +377,7 @@ struct Shared { // touched by the detours on the game's script thread
 };
 Shared s;
 
-enum class Phase { idle, wait_ready, settle, vehicle_wait, vehicle_model, vehicle_create, vehicle_find, done };
+enum class Phase { idle, wait_ready, settle, vehicle_wait, vehicle_model, vehicle_create, vehicle_find, seat, done };
 
 struct Plugin {
     vise::Host host{nullptr};
@@ -424,6 +426,8 @@ struct Plugin {
     double search_left = 0.0; // to the next search for it
     double hold_search_left = 0.0; // the same for hold_tick: sharing one timer could starve the restore
     bool held = false;        // the player (and an aircraft) is frozen until seated
+    int seat_tries = 0;       // warps into the saved vehicle so far
+    bool seat_seen = false;   // the player was in it at the last check
     // restore_vehicle_damage=0: the vehicles already seen since the load, and whether it was one the mod placed.
     bool repair_armed = false;
     uint32_t repair_epoch = 0, repair_cursor = 0, repaired_count = 0;
@@ -906,6 +910,22 @@ bool stands_on_ground(uint64_t model)
            !i.call<bool>(N::VEHICLE::IS_THIS_MODEL_A_HELI, model);
 }
 
+// The seat the ped is in now (-1 = driver). Vehicle::ped_in_seat of the SDK asks for the last ped in the seat instead.
+std::optional<int32_t> seat_of(const vise::game::Vehicle& veh, NativeHandle ped)
+{
+    const auto i = inv();
+    const int32_t passengers = std::clamp(i.call<int32_t>(N::VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, veh.handle()), 0, 15);
+    for (int32_t seat = -1; seat < passengers; ++seat)
+        if (i.call<NativeHandle>(N::VEHICLE::GET_PED_IN_VEHICLE_SEAT, veh.handle(), seat) == ped)
+            return seat;
+    return std::nullopt;
+}
+
+bool driver_seat_taken(const vise::game::Vehicle& veh)
+{
+    return inv().call<NativeHandle>(N::VEHICLE::GET_PED_IN_VEHICLE_SEAT, veh.handle(), int32_t{-1}).valid();
+}
+
 // The special ability meter counts up to rank / 5, one more while boosted (shared type_E3776DF773F45BA4).
 float ability_full(NativeHandle ped, bool boosted)
 {
@@ -974,7 +994,7 @@ bool capture(State& st)
         if (in_now.valid() || dx * dx + dy * dy < 60.0f * 60.0f) { // only the car at hand
             st.flags |= kHasVehicle;
             if (in_now.valid())
-                st.flags |= kInVehicle;
+                st.flags |= kInVehicle | kSeatExact;
             st.veh_model = veh.model_hash();
             st.vx = v.x;
             st.vy = v.y;
@@ -986,8 +1006,8 @@ bool capture(State& st)
                 st.veh_petrol = ps->level / ps->capacity;
             else
                 st.veh_petrol = -1.0f;
-            const auto driver = veh.ped_in_seat(-1);
-            st.seat = (in_now.valid() && !(driver == ped.handle())) ? 0 : -1;
+            // Not in a seat yet while getting in: then the one that is likely meant.
+            st.seat = in_now.valid() ? seat_of(veh, me).value_or(driver_seat_taken(veh) ? 0 : -1) : -1;
             st.veh_id = vehicle_id(veh.handle());
             const Vec3 r = veh.rotation_rad(), u = veh.get_velocity();
             st.rx = r.x;
@@ -1151,6 +1171,7 @@ constexpr double kExtraVehiclesWindow = 20.0; // seconds after the load the game
 constexpr float kMoveRadius = 400.0f; // farther than this from the player the ground is not there yet
 constexpr uint8_t kPassesInPlace = 10; // half a second each; after them the vehicle is left alone
 constexpr uint8_t kMaxMoves = 4;
+constexpr int kMaxSeatTries = 8;
 
 enum class OutPhase { idle, wait, load, verify };
 struct OutfitRestore {
@@ -1374,7 +1395,9 @@ bool stands_as_saved(const vise::game::Vehicle& veh, const VehRec& r)
 {
     const Vec3 p = veh.coords();
     const float dx = p.x - r.x, dy = p.y - r.y;
-    if (dx * dx + dy * dy > 1.0f || std::fabs(p.z - r.z) > 2.0f)
+    // A boat drifts: moving it back for every metre would never end.
+    const float slack = inv().call<bool>(N::VEHICLE::IS_THIS_MODEL_A_BOAT, r.model) ? 3.0f : 1.0f;
+    if (dx * dx + dy * dy > slack * slack || std::fabs(p.z - r.z) > 2.0f)
         return false;
     constexpr float kTurn = 6.2831853f;
     return !stands_on_ground(r.model) || std::fabs(std::remainder(veh.heading_rad() - r.heading, kTurn)) <= 0.15f;
@@ -1795,6 +1818,42 @@ bool seat_player(const State& st)
     return (st.flags & kInVehicle) != 0u && (cfg.sit_in_vehicle || (st.flags & kAirborne) != 0u);
 }
 
+// One attempt to put the player into the vehicle; restore_tick checks the result and calls again. Returns the seat asked for.
+// Before 1.2.1 the seat came from GET_LAST_PED_IN_VEHICLE_SEAT, which the game fills when somebody gets out: a driver was
+// often saved as passenger 0. The game ignores a warp to a seat the vehicle does not have (a kayak has only one).
+int32_t warp_player(const vise::game::Vehicle& veh, const State& st)
+{
+    const auto i = inv();
+    const int32_t passengers = i.call<int32_t>(N::VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, veh.handle());
+    const bool unsure = st.seat == 0 && !(st.flags & kSeatExact);
+    const bool use_driver = (unsure || st.seat >= passengers || g.seat_tries >= 4) && !driver_seat_taken(veh);
+    const int32_t seat = use_driver ? -1 : st.seat;
+    const auto ped = vise::game::Player::local(i).ped().handle();
+    if (g.seat_tries++ % 2 == 0)
+        (void)veh.warp_ped_into(ped, seat);
+    else
+        (void)i.invoke_void(N::PED::SET_PED_INTO_VEHICLE, ped, veh.handle(), seat);
+    if (st.flags & kEngineOn)
+        veh.set_engine_on(true);
+    if (st.flags & kAirborne) { // it must fly on from the first moment
+        if (i.call<bool>(N::VEHICLE::IS_THIS_MODEL_A_HELI, st.veh_model))
+            (void)i.invoke_void(N::VEHICLE::SET_HELI_BLADES_FULL_SPEED, veh.handle());
+        veh.set_velocity(Vec3{st.vel_x, st.vel_y, st.vel_z});
+    }
+    return seat;
+}
+
+// To the saved place, facing the same way.
+void to_saved_place(const vise::game::Vehicle& veh, const State& st)
+{
+    const bool ground = stands_on_ground(st.veh_model);
+    (void)veh.set_coords_and_heading(Vec3{st.vx, st.vy, ground ? st.vz + 0.3f : st.vz}, st.vheading);
+    if (ground)
+        veh.set_on_ground_properly();
+    else if (st.version >= 2u)
+        veh.set_rotation_rad(Vec3{st.rx, st.ry, st.rz});
+}
+
 // `created`: by this mod. A vehicle the game brought back itself is complete unless the player sat in it.
 // Returns whether the vehicle was moved.
 bool finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
@@ -1808,15 +1867,9 @@ bool finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
         return false; // in its place, or the player has already got in
     release_hold();
     const bool air = (st.flags & kAirborne) != 0u;
-    const bool ground = stands_on_ground(st.veh_model);
     const bool move = air || created || dist > 1.0f;
-    if (move) {
-        (void)veh.set_coords_and_heading(Vec3{st.vx, st.vy, ground ? st.vz + 0.3f : st.vz}, st.vheading);
-        if (ground)
-            veh.set_on_ground_properly();
-        else if (st.version >= 2u)
-            veh.set_rotation_rad(Vec3{st.rx, st.ry, st.rz});
-    }
+    if (move)
+        to_saved_place(veh, st);
     if (!cfg.vehicle_damage)
         (void)veh.repair();
     if (cfg.vehicle_damage && st.veh_body >= 0.0f && st.veh_body <= 1.0f)
@@ -1842,14 +1895,9 @@ bool finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
                                          st.heading);
         return move;
     }
-    veh.warp_ped_into(vise::game::Player::local(i).ped().handle(), st.seat);
-    if (st.flags & kEngineOn)
-        veh.set_engine_on(true);
-    if (air) {
-        if (i.call<bool>(N::VEHICLE::IS_THIS_MODEL_A_HELI, st.veh_model))
-            (void)i.invoke_void(N::VEHICLE::SET_HELI_BLADES_FULL_SPEED, h);
-        veh.set_velocity(Vec3{st.vel_x, st.vel_y, st.vel_z});
-    }
+    g.seat_tries = 0;
+    g.seat_seen = false;
+    (void)warp_player(veh, st);
     return move;
 }
 
@@ -1897,7 +1945,7 @@ void repair_tick()
 void hold_tick(double dt)
 {
     const State& st = g.pending;
-    if (g.phase == Phase::idle || g.phase == Phase::done) {
+    if (g.phase == Phase::idle || g.phase == Phase::done || g.phase == Phase::seat) { // a frozen player could not be seated
         release_hold();
         return;
     }
@@ -2034,9 +2082,10 @@ void restore_tick(double dt)
         if (const auto h = find_vehicle(wanted, &d); h.valid()) {
             g.veh = h;
             const bool moved = finish_vehicle(h, st, d, !from_game);
-            logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X is back, %.1f m from its saved place%s%s", st.veh_id, d,
-                 moved ? " (moved there)" : "", seat_player(st) ? ", player in it" : "");
-            g.phase = Phase::done;
+            logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X is back, %.1f m from its saved place%s", st.veh_id, d,
+                 moved ? " (moved there)" : "");
+            g.phase = seat_player(st) ? Phase::seat : Phase::done;
+            g.timer = 0.0;
             return;
         }
         if (g.timer < (wanted.veh_id ? 8.0 : 2.0))
@@ -2086,14 +2135,49 @@ void restore_tick(double dt)
             g.veh = h;
             (void)finish_vehicle(h, st, d, true);
             (void)i.invoke_void(N::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED, st.veh_model);
-            logf(VISE_LOG_INFO, "load where saved: made a new vehicle in place of the saved one%s",
-                 seat_player(st) ? ", player in it" : "");
-            g.phase = Phase::done;
+            logf(VISE_LOG_INFO, "load where saved: made a new vehicle in place of the saved one");
+            g.phase = seat_player(st) ? Phase::seat : Phase::done;
+            g.timer = 0.0;
         } else if (g.timer > 5.0) {
             logf(VISE_LOG_WARN, "load where saved: the vehicle did not appear");
             (void)i.invoke_void(N::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED, st.veh_model);
             g.phase = Phase::done;
         }
+        return;
+    }
+    case Phase::seat: {
+        // The warp can be lost right after the vehicle was moved or the player let go: check, and ask again.
+        const bool air = (st.flags & kAirborne) != 0u;
+        if (g.timer < (air ? 0.2 : 0.5)) // in the air there is no time to lose
+            return;
+        g.timer = 0.0;
+        const vise::game::Vehicle veh(i, g.veh);
+        const auto ped = vise::game::Player::local(i).ped();
+        if (!veh.valid() || !veh.exists() || !ped.valid() || !ped.exists()) {
+            logf(VISE_LOG_WARN, "load where saved: the vehicle was gone before the player was in it");
+            g.phase = Phase::done;
+            return;
+        }
+        if (const auto seat = seat_of(veh, ped.handle())) {
+            if (g.seat_seen) { // twice in a row: the game has not thrown the player out
+                logf(VISE_LOG_INFO, "load where saved: player in vehicle 0x%08X, seat %d (saved %d, attempt %d)", st.veh_id, *seat,
+                     st.seat, g.seat_tries);
+                g.phase = Phase::done;
+            }
+            g.seat_seen = true;
+            return;
+        }
+        g.seat_seen = false;
+        if (g.seat_tries >= kMaxSeatTries) {
+            logf(VISE_LOG_WARN, "load where saved: player did not get into vehicle 0x%08X (saved seat %d, %d attempts)", st.veh_id,
+                 st.seat, g.seat_tries);
+            g.phase = Phase::done;
+            return;
+        }
+        if (air) // it has been falling without a pilot
+            to_saved_place(veh, st);
+        const int32_t asked = warp_player(veh, st);
+        logf(VISE_LOG_INFO, "load where saved: player not in vehicle 0x%08X yet, attempt %d (seat %d)", st.veh_id, g.seat_tries, asked);
         return;
     }
     default:

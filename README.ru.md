@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.0-ff2e88?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.2.1-ff2e88?style=for-the-badge">
   <img alt="game build" src="https://img.shields.io/badge/GTA%20VI%20build-1.0.2.1-ff9a5a?style=for-the-badge">
   <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9.1%2B-7a8bff?style=for-the-badge">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ff0d0?style=for-the-badge">
@@ -32,7 +32,7 @@
 
 |  |  |
 | --- | --- |
-| Версия мода | **1.2.0** |
+| Версия мода | **1.2.1** |
 | Сборка игры | **1.0.2.1** |
 | Лаунчер | **VODKA** |
 | Зависимости | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9.1 или новее** |
@@ -80,7 +80,7 @@
 
 ### А. Готовый релиз
 
-1. Скачать `load-where-saved-v1.2.0.zip` со страницы [Releases](../../releases/latest).
+1. Скачать `load-where-saved-v1.2.1.zip` со страницы [Releases](../../releases/latest).
 2. Закрыть игру и распаковать архив в папку VODKA, где лежит `vodka.exe`.
 
 ### Б. Сборка из исходников
@@ -89,7 +89,7 @@
 
 ### Шаг 3. Проверка
 
-После запуска игры в файле `vise.log` рядом с `vodka.exe` должна быть строка `load where saved 1.2.0: ready`. Дальше нужно сделать новое сохранение.
+После запуска игры в файле `vise.log` рядом с `vodka.exe` должна быть строка `load where saved 1.2.1: ready`. Дальше нужно сделать новое сохранение.
 
 Перед первым запуском лучше скопировать сохранения из `%APPDATA%\app.skuza.vodka\data\<профиль>\saves`.
 

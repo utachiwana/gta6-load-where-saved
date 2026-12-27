@@ -97,7 +97,7 @@ All lines start with `load where saved`.
 
 | Line | Meaning |
 | --- | --- |
-| `load where saved 1.2.0: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok` means all game functions were found. |
+| `load where saved 1.2.1: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok` means all game functions were found. |
 | `switched off in the ini: ...` | The switches you set to `0`, or `nothing`. |
 | `no hook on ...: the function starts with other bytes` | Not game build 1.0.2.1. The mod stays off. |
 | `save loaded (generation N): it carries the mod's state` | The loaded save has the mod's block. |
@@ -109,6 +109,9 @@ All lines start with `load where saved`.
 | `saved vehicle id 0x... (your own / not your own), player in it / near it` | The vehicle the save remembers. |
 | `ev ... save callbacks, load kind 4: vehicles AS SAVED` | The vehicle script was told to put the vehicles back as saved. `AS SAVED, stolen ones dropped` with `keep_stolen_vehicles=0`, `as the game does` with `keep_personal_vehicles=0`. |
 | `vehicle 0x... is back, N m from its saved place` | The game brought back the vehicle you were in or had just left. |
+| `player in vehicle 0x..., seat S (saved N, attempt K)` | Checked twice after the load: the player is in the seat (-1 is the driver). |
+| `player not in vehicle 0x... yet, attempt K (seat S)` | The game did not take the last attempt; the mod asks again, up to 8 times. |
+| `player did not get into vehicle 0x...` | None of the attempts worked. Worth reporting. |
 | `vehicle 0x... repaired (restore_vehicle_damage=0)` | The game brought that vehicle back and the mod repaired it. |
 | `vehicle 0x... was N m from its saved place; moved back` | The game had put a kept vehicle elsewhere. |
 | `vehicle 0x... does not stay in its saved place; left where it is` | It was moved 4 times in vain. Worth reporting. |

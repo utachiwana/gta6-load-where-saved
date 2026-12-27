@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1
+
+Vehicles:
+- Fixed: after a save made in a kayak you could load in the water next to it (#2). The mod now checks that you
+  are in the seat and tries again if you are not. This covers every vehicle; an aircraft saved in flight goes
+  back to its height and speed with each try.
+- The seat you are in is saved correctly. A driver could be saved as a passenger before; such saves now load with you
+  at the wheel.
+- Boats are no longer moved back again and again when they drift a little.
+
 ## 1.2.0
 
 Outfit:
