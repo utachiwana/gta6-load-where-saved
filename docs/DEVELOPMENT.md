@@ -44,12 +44,13 @@ save loads (build 1.0.2.1). The game's memory is not edited.
 | Respawn coordinates | Passed through unchanged. The mod only notes the position and marks "a load has started". |
 | "Prepared spawn point for the player?" | **"None."** The game then keeps you at the saved position and plays no animation scene. Only the first such question after a load starts, for the player's own character, is answered this way. |
 | Stash scans of weapon slots | **"Empty"** while the loading screen is up, only for the characters' own inventories and only for the four slots the stash uses. The stash finds nothing to take, so the items stay exactly as they were saved. Outside a load the answers are real. |
+| Lists of the bags a character carries | **Without bags** while the loading screen is up (`keep_bags`), see [Bags](#bags-keep_bags1). |
 | Item removal calls | Skipped during the same load window (a safety net for the previous point). |
 | The vehicle script's "a save was loaded" callback | Told that this is a **restart from a checkpoint**, not a story save. Every save already holds the place and state of your vehicles, but the script uses them only for checkpoints. After a story save it repairs your own vehicles, parks them at home (or near you) and drops the others. No other script gets the changed answer. With `keep_stolen_vehicles=0` the script is first told "story save" (it forgets the others) and then "checkpoint"; with `keep_personal_vehicles=0` it is left alone and the mod makes the stolen vehicle itself. |
 
 ## The extra state in your save
 
-When you save, the mod records: position, facing, health, boosts, focus meter, armour, weapon in hand, waypoint, time, weather and the nearby vehicle (which one, position, movement, condition, whether you were in it). This goes into a **separate named block** of the save file (VISE save data). Two more blocks go next to it (`load-where-saved-vehicles`: every vehicle the game keeps around you, the nearby one included, by its id, with place and condition; `load-where-saved-outfit`: the items of your outfit collection). They carry the main block's crc and are used only when it matches. After a load the vehicles are looked for by id for 20 s and moved to the saved place if they stand more than 1 m away from it or face another way (not farther than 400 m from you, the ground there may not be loaded; at most 4 times; never one that somebody drives). A save made during those 20 s keeps the loaded record of every vehicle that is not in its place yet; the outfit is put on 2 s after the load through VISE's outfit collection natives, checked 3 s later and put on once more if the game changed it. The game does not read blocks it does not know and keeps them untouched, so saves are fully compatible with and without the mod.
+When you save, the mod records: position, facing, health, boosts, focus meter, armour, weapon in hand, waypoint, time, weather and the nearby vehicle (which one, position, movement, condition, whether you were in it). This goes into a **separate named block** of the save file (VISE save data). Two more blocks go next to it (`load-where-saved-vehicles`: every vehicle the game keeps, by its id, with place and condition; `load-where-saved-outfit`: the items of your outfit collection). They carry the main block's crc and are used only when it matches. After a load the vehicles are looked for by id for 30 s and moved to the saved place if they stand more than 1 m away from it or face another way (at most 4 times; never one that somebody drives). A save made during those 30 s keeps the loaded record of every vehicle that is not in its place yet; the outfit is put on 2 s after the load through VISE's outfit collection natives, checked 3 s later and put on once more if the game changed it. The game does not read blocks it does not know and keeps them untouched, so saves are fully compatible with and without the mod.
 
 - **Manual saves:** recorded the moment the pause menu opens, because the world is frozen while the game saves. The mod asks the game's own control (`INPUT_FRONTEND_PAUSE`, any device), the keys in `pause_keys` and XInput's Start. If all three miss it, the menu gives itself away: `GET_FRAME_COUNT` stands still while the ticks go on, and the state is taken then (`state taken in the pause menu` in the log).
 - **Autosaves / story saves:** VISE (through ViceHook) holds the save request for a moment, the mod records the state, then the save continues.
@@ -75,6 +76,30 @@ The game moves a passenger over to the wheel when the driver's seat is empty, an
 A partner who flew the aircraft does not get the controls back at once, so the player takes them and the partner gets the player's seat.
 
 Boosts are on only for the character who is played. The mod remembers the other one's bits at a switch and switches them on when the player next switches to them.
+
+## Vehicles far away
+
+The vehicle script deletes a vehicle the player is more than 500 m away from and makes it again within 400 m. The mod keeps a list (`g_known`) of every vehicle that carries the script's id: where it is while it exists, where it was last seen after that. The whole list goes into the save, and a load fills it from there. An entry is dropped when the player is within 250 m of the place and the vehicle does not exist (towed, sold, taken home), and when it is a wreck.
+
+After a load the script can put a vehicle near the player (`func_14D302`, when the place in the game's own save is zero). The mod moves it back at any distance. Beyond 400 m there is no ground yet, so the vehicle is frozen there; the script then notices that the player is far from it, notes the new place and deletes it until they come near.
+
+A stolen vehicle from the save that is missing when the player comes near its place is made again with `VISE::_CREATE_VEHICLE`, unless the script holds it elsewhere (`0x9C2D28FB1F9C1F71`).
+
+## Bags (`keep_bags=1`)
+
+A bag is an item of the character's inventory (category `0x5E6761A0`, slots `0x2A0DE6F6` back and `0x42ED18B0` hand of the item `0xADD53A2D`) with its contents as children, plus an object linked to the item. `gamemodes.cs func_164672` leaves objects with an inventory item out of the carried things it saves.
+
+The item is still there when the save has been read, but the spawn script clears it away before the loading screen ends (`shared func_832D44`, started for the "Initial" spawn with "do not put on"): the bag goes into the trunk of a vehicle nearby, and without one `func_7EFE4A` deletes it and shows the hint `0xF921580E`. Vehicles standing where they were saved make the second case common. The scripts list bags with `_INVENTORY_GET_INVENTORY_ITEM_CHILD`, so the mod answers "nothing there" for every child of `0xADD53A2D` that is a bag, only during a load and only if the save has the mod's state.
+
+After the load the mod makes the object again, links it to the item with `_SET_ITEM_FOR_ENTITY` and puts it on with `TASK_CARRIABLE` (config `0xF381087C`). The contents are never touched.
+
+The script makes bags with `_CREATE_KIT_OBJECT_ASYNC`, which needs a script's task token and somebody to keep the task alive. `VISE::_CREATE_OBJECT` provides both for `CREATE_OBJECT_NO_OFFSET`, whose task type is the same, so the mod hooks that native and turns its own request, and no other, into the kit one.
+
+The block says which bags were on. A bag in the inventory that has neither an object nor a record (a save without the block, for example) is put on if the character is on foot, and stays in the inventory otherwise.
+
+## Broken vehicles (`restore_vehicle_damage=1`)
+
+Engine and tank health are put back exactly as saved. A dead engine reads 0 both while it burns and, as far as can be told, after the fire has gone out, so putting the 0 back can light it again. For a vehicle saved with either below 0.5 and not on fire the mod calls `SET_DISABLE_VEHICLE_ENGINE_FIRES` and `SET_DISABLE_VEHICLE_PETROL_TANK_FIRES` before the damage goes on, and `STOP_ENTITY_FIRE` for the first 10 s, as the game's own scripts do. Both fires are allowed again when the engine or tank health changes (more damage or a repair). `IS_ENTITY_ON_FIRE` is saved with the vehicle (`kOnFire`, bit 1 of `VehRec::flags`); one that was on fire is left to the game.
 
 ## Repaired vehicles (`restore_vehicle_damage=0`)
 
@@ -123,7 +148,7 @@ All lines start with `load where saved`.
 
 | Line | Meaning |
 | --- | --- |
-| `load where saved 1.3.0: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok, partner ok` means all game functions were found. |
+| `load where saved 1.4.0: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok, partner ok` means all game functions were found. |
 | `switched off in the ini: ...` | The switches you set to `0`, or `nothing`. |
 | `no hook on ...: the function starts with other bytes` | Not game build 1.0.2.1. The mod stays off. |
 | `save loaded (generation N): it carries the mod's state` | The loaded save has the mod's block. |
@@ -139,10 +164,22 @@ All lines start with `load where saved`.
 | `player not in vehicle 0x... yet, attempt K (seat S)` | The game did not take the last attempt; the mod asks again, up to 8 times. |
 | `player did not get into vehicle 0x...` | None of the attempts worked. Worth reporting. |
 | `vehicle 0x... repaired (restore_vehicle_damage=0)` | The game brought that vehicle back and the mod repaired it. |
+| `vehicle 0x... was saved with engine N, tank N; kept from catching fire` | Its engine or tank was badly damaged in the save. The damage is put back, the fire is not. |
+| `vehicle 0x... can catch fire again (...)` | The engine or tank has been damaged further or repaired since. |
 | `vehicle 0x... was N m from its saved place; moved back` | The game had put a kept vehicle elsewhere. |
 | `vehicle 0x... does not stay in its saved place; left where it is` | It was moved 4 times in vain. Worth reporting. |
-| `N of M saved vehicle(s) moved back to their place (...)` | Summary, 20 s after the load. |
-| `saved N vehicle(s) and M outfit item(s)` | What went into the two extra blocks of a save. |
+| `N of M saved vehicle(s) moved back to their place (...)` | Summary, 30 s after the load. |
+| `vehicle 0x... is at (x, y); the save does not say where it belongs` | A kept vehicle the mod has not seen before. |
+| `vehicle 0x... is no longer at (x, y); forgotten`, `... is a wreck; forgotten` | The game has taken it away, or it is destroyed. Only near the player: far away the game calls sound vehicles undriveable too. |
+| `vehicle 0x... put away by the game at (x, y)` | One the mod sent far away; the game makes it again when the player comes near. |
+| `the game has put vehicle 0x... at (x, y); it was last at (x, y)` | It moved without the player driving it. |
+| `stolen vehicle 0x... made again in its place` | The game had lost it. |
+| `long guns: N kept on the characters; M other(s) ...` | The long guns that were on them in the save stay (block `load-where-saved-longguns`); the game puts the others away. |
+| `bags kept from the game's clean-up on load (N scan(s))` | The game looked for bags during the load and was told there are none. |
+| `bags: N saved, N in the inventory, N on them, N to put on` | What the mod found after the load. |
+| `bag 0x... is back on the back / in the hand` | It worked. |
+| `bag 0x... is not back: ...`, `a bag ... is not in the inventory after the load` | Worth reporting. |
+| `saved N vehicle(s), M outfit item(s) and K bag(s)` | What went into the extra blocks of a save. |
 | `outfit is as saved` | The clothes were checked after the load. |
 | `doors: interior N, A door(s) near, B exit(s) (to the street), C locked` | Doors around the player after a load indoors; written when the numbers change. |
 | `doors: 0x... unlocked` | That door was locked and is open now. `(strong request)`: the first request did not help. `stays locked`: neither did; worth reporting. |

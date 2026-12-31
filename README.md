@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.3.0-ff2e88?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.0-ff2e88?style=for-the-badge">
   <img alt="game build" src="https://img.shields.io/badge/GTA%20VI%20build-1.0.2.1-ff9a5a?style=for-the-badge">
   <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9%2B-7a8bff?style=for-the-badge">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ff0d0?style=for-the-badge">
@@ -34,7 +34,7 @@
 
 |  |  |
 | --- | --- |
-| Mod version | **1.3.0** |
+| Mod version | **1.4.0** |
 | Game build | **1.0.2.1** |
 | Launcher | **VODKA 0.8 or newer** |
 | Required | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9 or newer** |
@@ -54,7 +54,7 @@ Without the mod, loading a story save in GTA VI does not put you where you saved
 With **Load Where Saved**
 
 - **You are where you were**, facing the same way. No waking up against a wall.
-- **Your weapons and items are still on you.**
+- **Your weapons and items are still on you.** So are the bags on your back and in your hands, with everything in them.
 - **You wear what you wore**, mask, glasses and cap included.
 - **Health, armour, boosts and the weapon in your hands** are as you left them, down to the rounds in the clip.
 - So are the **map waypoint, the time of day, the weather and the direction of the camera**.
@@ -84,7 +84,7 @@ When a load is *not* a plain "continue from where you saved" (mission checkpoint
 
 ### A. Ready-made release
 
-1. Download `load-where-saved-v1.3.0.zip` from the [Releases](../../releases/latest) page.
+1. Download `load-where-saved-v1.4.0.zip` from the [Releases](../../releases/latest) page.
 2. Close the game and extract the ZIP into your VODKA folder, the one with `vodka.exe`.
 
 ### B. Build from source
@@ -93,7 +93,7 @@ See [Building from source](#-building-from-source).
 
 ### Step 3. Check
 
-Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.3.0: ready`. Then make a new save.
+Start the game. `vise.log`, next to `vodka.exe`, should have the line `load where saved 1.4.0: ready`. Then make a new save.
 
 Before the first start it is worth copying your saves from `%APPDATA%\app.skuza.vodka\data\<profile>\saves`.
 
@@ -154,6 +154,7 @@ Their health, armour and clothes also follow the switches for yours below. With 
 | Key | `1` (default) | `0` |
 | --- | --- | --- |
 | `keep_carried_items` | Weapons and items you carry stay with you. | The game takes them away. |
+| `keep_bags` | Bags on the back and in the hands stay, your partner's too. | Lost on load. |
 | `restore_outfit` | Clothes, masks, glasses and caps stay on. | The game decides (it resets them). |
 | `restore_health` | Health as it was. | The game decides. |
 | `restore_armour` | Body armour comes back. | The game decides. |
@@ -190,6 +191,7 @@ Their health, armour and clothes also follow the switches for yours below. With 
 - If the driver was somebody else and is not back after the load, you take the wheel.
 - If the game does not keep the vehicle you sat in, the mod creates the same model without its paint and tuning.
 - If you switch off keeping the kind of vehicle you were flying, a save made in flight loads you in mid-air.
+- If the game loses a stolen vehicle, the mod makes the same model in its place, without its paint and tuning. One that stood far away appears when you come near.
 - Mods that change how the game loads may conflict with this one.
 
 <img src="assets/divider.svg" alt="" width="100%">

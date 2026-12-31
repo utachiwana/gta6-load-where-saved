@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.4.0
+
+Vehicles:
+- Your own and stolen vehicles are saved wherever they stand, across the map included. Before, the mod knew only those
+  within 500 m of you, and the game could put a vehicle left farther away next to you after a load.
+- A stolen vehicle the game loses on load is made again in its place, without its paint and tuning.
+- A vehicle saved with a dead engine or tank no longer catches fire because of the load. It is as broken as it was, and new
+  damage can set it on fire as usual.
+
+Bags:
+- Bags on the back and in the hands come back with everything in them, yours and your partner's. The original game puts
+  them into a vehicle nearby or, without one, deletes them. New switch `keep_bags`.
+
+Weapons:
+- Fixed: a long gun you picked up could fall to the ground at once although both places for long guns were free. The mod
+  kept every weapon recorded as carried through a load, including ones that no longer hung on the character, and those
+  took the places. Now only the long guns that are on the character are kept; the game puts the others away itself.
+
+Saves:
+- Make a new save once to get the new parts. A vehicle left far away is remembered from the first time the mod sees it, so
+  visit it once.
+- A save made with 1.3.0 or older does not say which long guns are on you. On its first load only the one in your hands
+  stays, the others go where the original game puts them.
+
+For developers:
+- Two more blocks, `load-where-saved-bags` and `load-where-saved-longguns`. The vehicle block holds up to 56 vehicles (32
+  before); 1.3.0 and older ignore one with more than 32.
+- New hooks: `CREATE_OBJECT_NO_OFFSET`, `_INVENTORY_GET_INVENTORY_ITEM_CHILD`, `_INVENTORY_GET_CHILDREN_IN_SLOT_ITEM`.
+
 ## 1.3.0
 
 Partner:

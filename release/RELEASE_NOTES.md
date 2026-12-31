@@ -1,24 +1,18 @@
-## Changes since 1.2.1
+## Changes since 1.3.0
 
-### Partner
-- The other main character goes along with you again if they did when you saved, next to you or in their seat of the same vehicle.
-- If they were driving, they are back at the wheel. A passenger whose driver is not back takes the wheel.
-- Their health, armour, boosts and clothes are kept.
+### Vehicles
+- Your own and stolen vehicles are saved wherever they stand, across the map included. The game could put a vehicle you had left far away next to you after a load.
+- A stolen vehicle the game loses on load is made again in its place, without its paint and tuning.
+- A vehicle saved with a dead engine or tank no longer catches fire because of the load. It stays as broken as it was.
 
-### Details
-- The convertible roof, the lights and open doors of the vehicle you saved in or next to.
-- The rounds loaded in the weapon in your hands.
-- The direction of the camera.
+### Bags
+- Bags on the back and in the hands come back with everything in them, yours and your partner's.
 
-### After a load
-- The screen stays black until everything is in its place, 10 seconds at most.
-
-### Fixed
-- Manual saves made with a PlayStation controller could load without anything the mod keeps: in the water next to a kayak, for example. The mod now notices the pause menu on any device.
-- Boosts could be missing after the second load without a restart of the game.
+### Weapons
+- Fixed: a long gun you picked up could fall to the ground at once although you had room for it.
 
 Each part has its own switch in `plugins\load-where-saved.ini`.
 
-**Updating from 1.2.1:** close the game and replace `plugins\load-where-saved.asi`. An old ini keeps working, the new parts are on by default. Make a new save once, the new parts are stored from then on.
+**Updating from 1.3.0:** close the game and replace `plugins\load-where-saved.asi`. An old ini keeps working, the new parts are on by default. Make a new save once. A vehicle left far away is remembered from the first time the mod sees it, so visit it once.
 
 Needs GTA VI build 1.0.2.1, VODKA 0.8 or newer and [VISE](https://github.com/letilav0/VISE/releases/latest) (the plugin loader) 0.9 or newer. New here? See the [README](https://github.com/utachiwana/gta6-load-where-saved#readme).
