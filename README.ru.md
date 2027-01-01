@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.4.0-ff2e88?style=for-the-badge">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.1-ff2e88?style=for-the-badge">
   <img alt="game build" src="https://img.shields.io/badge/GTA%20VI%20build-1.0.2.1-ff9a5a?style=for-the-badge">
   <img alt="VISE" src="https://img.shields.io/badge/VISE-0.9%2B-7a8bff?style=for-the-badge">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-2ff0d0?style=for-the-badge">
@@ -32,7 +32,7 @@
 
 |  |  |
 | --- | --- |
-| Версия мода | **1.4.0** |
+| Версия мода | **1.4.1** |
 | Сборка игры | **1.0.2.1** |
 | Лаунчер | **VODKA 0.8 или новее** |
 | Зависимости | **[VISE](https://github.com/letilav0/VISE/releases/latest) 0.9 или новее** |
@@ -82,7 +82,7 @@
 
 ### А. Готовый релиз
 
-1. Скачать `load-where-saved-v1.4.0.zip` со страницы [Releases](../../releases/latest).
+1. Скачать `load-where-saved-v1.4.1.zip` со страницы [Releases](../../releases/latest).
 2. Закрыть игру и распаковать архив в папку VODKA, где лежит `vodka.exe`.
 
 ### Б. Сборка из исходников
@@ -91,7 +91,7 @@
 
 ### Шаг 3. Проверка
 
-После запуска игры в файле `vise.log` рядом с `vodka.exe` должна быть строка `load where saved 1.4.0: ready`. Дальше нужно сделать новое сохранение.
+После запуска игры в файле `vise.log` рядом с `vodka.exe` должна быть строка `load where saved 1.4.1: ready`. Дальше нужно сделать новое сохранение.
 
 Перед первым запуском лучше скопировать сохранения из `%APPDATA%\app.skuza.vodka\data\<профиль>\saves`.
 
@@ -191,6 +191,7 @@
 - Если игра не хранит транспорт, в котором сделано сохранение, мод создаёт такую же модель без покраски и тюнинга.
 - Если отключить сохранение того транспорта, в котором сделано сохранение в полёте, после загрузки персонаж окажется в воздухе.
 - Если игра потеряла угнанный транспорт, мод ставит на его место такую же модель без покраски и тюнинга. Оставленный далеко появится, когда персонаж подъедет поближе.
+- Транспорт, оставленный на проезжей части, после загрузки снова стоит там, и в него могут врезаться.
 - Возможны конфликты с модами, которые меняют загрузку игры.
 
 <img src="assets/divider.svg" alt="" width="100%">

@@ -97,9 +97,15 @@ The script makes bags with `_CREATE_KIT_OBJECT_ASYNC`, which needs a script's ta
 
 The block says which bags were on. A bag in the inventory that has neither an object nor a record (a save without the block, for example) is put on if the character is on foot, and stays in the inventory otherwise.
 
+## Putting a vehicle in its place
+
+The vehicle script clears a place before it puts a vehicle there (`gamemodes.story000 func_40E4AD`: `_CLEAR_VOLUME_AREA`, mask `0x0B5C018B`). The mod does the same with `CLEAR_AREA`, which ends in the same engine function (`0x01D17C80`), over half the length of the model. Without that the vehicle can end up inside another one.
+
+A vehicle that has been moved or made (`land_vehicle`) is invincible until it stands: at least 1 s after the move, when the collision around it is loaded and it is slower than 0.5 m/s, or when somebody is at the wheel, after 8 s at the latest. The one the player sits in also waits until they are seated. Then, once, the mod lifts the protection, puts out a fire that was not in the save and sets the body, engine, tank, tyres, fuel and dirt (`landing_tick`). With `restore_vehicle_damage=0` it repairs the vehicle first. A save made in between takes these values from the record, not from the vehicle.
+
 ## Broken vehicles (`restore_vehicle_damage=1`)
 
-Engine and tank health are put back exactly as saved. A dead engine reads 0 both while it burns and, as far as can be told, after the fire has gone out, so putting the 0 back can light it again. For a vehicle saved with either below 0.5 and not on fire the mod calls `SET_DISABLE_VEHICLE_ENGINE_FIRES` and `SET_DISABLE_VEHICLE_PETROL_TANK_FIRES` before the damage goes on, and `STOP_ENTITY_FIRE` for the first 10 s, as the game's own scripts do. Both fires are allowed again when the engine or tank health changes (more damage or a repair). `IS_ENTITY_ON_FIRE` is saved with the vehicle (`kOnFire`, bit 1 of `VehRec::flags`); one that was on fire is left to the game.
+Engine and tank health are put back exactly as saved. A dead engine reads 0 both while it burns and, as far as can be told, after the fire has gone out, so putting the 0 back can light it again. For a vehicle saved with either below 0.5 and not on fire the mod calls `SET_DISABLE_VEHICLE_ENGINE_FIRES` and `SET_DISABLE_VEHICLE_PETROL_TANK_FIRES` before the damage goes on, and `STOP_ENTITY_FIRE` once after it if the vehicle burns, as the game's own scripts do. Both fires are allowed again when the engine or tank health changes (more damage or a repair). `IS_ENTITY_ON_FIRE` is saved with the vehicle (`kOnFire`, bit 1 of `VehRec::flags`); one that was on fire is left to the game.
 
 ## Repaired vehicles (`restore_vehicle_damage=0`)
 
@@ -148,7 +154,7 @@ All lines start with `load where saved`.
 
 | Line | Meaning |
 | --- | --- |
-| `load where saved 1.4.0: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok, partner ok` means all game functions were found. |
+| `load where saved 1.4.1: ready (...)` | The plugin loaded. `hooks: spawn ok, inventory ok, vehicles ok, boosts ok, partner ok` means all game functions were found. |
 | `switched off in the ini: ...` | The switches you set to `0`, or `nothing`. |
 | `no hook on ...: the function starts with other bytes` | Not game build 1.0.2.1. The mod stays off. |
 | `save loaded (generation N): it carries the mod's state` | The loaded save has the mod's block. |
@@ -166,6 +172,7 @@ All lines start with `load where saved`.
 | `vehicle 0x... repaired (restore_vehicle_damage=0)` | The game brought that vehicle back and the mod repaired it. |
 | `vehicle 0x... was saved with engine N, tank N; kept from catching fire` | Its engine or tank was badly damaged in the save. The damage is put back, the fire is not. |
 | `vehicle 0x... can catch fire again (...)` | The engine or tank has been damaged further or repaired since. |
+| `vehicle 0x... stands after N s: body N, engine N, tank N, fuel N; put back as saved: ...` | Its state before the mod set the saved one (fuel -1: none to read). Much lower numbers on the left, or `on fire`, mean that it was hit after the move. |
 | `vehicle 0x... was N m from its saved place; moved back` | The game had put a kept vehicle elsewhere. |
 | `vehicle 0x... does not stay in its saved place; left where it is` | It was moved 4 times in vain. Worth reporting. |
 | `N of M saved vehicle(s) moved back to their place (...)` | Summary, 30 s after the load. |

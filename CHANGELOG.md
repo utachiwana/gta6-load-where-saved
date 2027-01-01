@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1
+
+Vehicles:
+- A sound vehicle could be on fire or broken right after a load. The mod put it back in its place without looking at what
+  was there, and a hit in the next moments stayed. Now the place is cleared first, the vehicle takes no damage until it
+  stands, and its condition and fuel are put back once, after that.
+
+For developers:
+- `vise.log` says what state a vehicle was in when it stood: `vehicle 0x... stands after N s: ...`.
+
 ## 1.4.0
 
 Vehicles:

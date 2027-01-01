@@ -1,4 +1,4 @@
-// Load Where Saved 1.4.0 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
+// Load Where Saved 1.4.1 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
 //
 // With "Exact load" on, loading a story save puts the player back exactly as they were when the
 // save was made: same spot and facing, no respawn anim scene, same health, boosts, weapon in hand, time
@@ -71,7 +71,7 @@ using vise::NativeHandle;
 using vise::Vec3;
 namespace N = vise::natives;
 
-constexpr char kModVersion[] = "1.4.0";
+constexpr char kModVersion[] = "1.4.1";
 
 // ---------------------------------------------------------------------------------------------
 // Game function hooks (byte-verified handlers of build 1.0.2.1)
@@ -1422,6 +1422,24 @@ void capture_details(State& st, NativeHandle veh)
             st.door[d] = i.call<float>(N::VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO, veh, d);
 }
 
+// A vehicle the mod has just put in its place (see land_vehicle). Its condition is put back once it stands there, so
+// until then a save takes the condition from here and not from the vehicle.
+struct Landing {
+    NativeHandle h{};
+    VehRec r{};
+    double t = 0.0;
+};
+Landing g_landing[kMaxVehicles];
+uint32_t g_landing_count = 0;
+
+const VehRec* landing_record(NativeHandle h)
+{
+    for (uint32_t k = 0; k < g_landing_count; ++k)
+        if (g_landing[k].h == h)
+            return &g_landing[k].r;
+    return nullptr;
+}
+
 bool capture(State& st)
 {
     const auto player = vise::game::Player::local(inv());
@@ -1521,6 +1539,15 @@ bool capture(State& st)
                 st.flags |= kEngineOn;
             if (i.call<bool>(N::FIRE::IS_ENTITY_ON_FIRE, veh.handle()))
                 st.flags |= kOnFire;
+            if (const VehRec* const l = landing_record(veh.handle())) {
+                st.veh_body = l->body;
+                st.veh_engine = l->engine;
+                st.veh_tank = l->tank;
+                st.veh_petrol = l->petrol;
+                st.veh_dirt = l->dirt;
+                st.veh_tyres = l->tyres;
+                st.flags = (st.flags & ~static_cast<uint32_t>(kOnFire)) | (l->flags & 2u ? kOnFire : 0u);
+            }
             if (i.call<bool>(N::ENTITY::IS_ENTITY_IN_WATER, veh.handle()))
                 st.flags |= kOnWater;
             else if (!stands_on_ground(st.veh_model) && i.call<bool>(N::ENTITY::IS_ENTITY_IN_AIR, veh.handle()))
@@ -1628,6 +1655,15 @@ uint32_t capture_vehicles(VehBlob& b, const Vec3& from)
             r.flags |= 1u;
         if (i.call<bool>(N::FIRE::IS_ENTITY_ON_FIRE, h))
             r.flags |= 2u;
+        if (const VehRec* const l = landing_record(h)) {
+            r.body = l->body;
+            r.engine = l->engine;
+            r.tank = l->tank;
+            r.petrol = l->petrol;
+            r.dirt = l->dirt;
+            r.tyres = l->tyres;
+            r.flags = (r.flags & 1u) | (l->flags & 2u);
+        }
         const float dx = p.x - from.x, dy = p.y - from.y;
         f.d2 = dx * dx + dy * dy;
         if (std::isfinite(f.d2) && std::isfinite(p.z))
@@ -1739,11 +1775,9 @@ void known_made(NativeHandle h, uint32_t id, uint64_t model, float x, float y)
     v->absent = 0.0;
 }
 
-// The vehicle of the main state, read every second.
-void known_put_main(const State& now)
+// The vehicle of the main state as a record of the list.
+VehRec main_record(const State& now)
 {
-    if (!(now.flags & kHasVehicle) || now.veh_id == 0u)
-        return;
     VehRec r{};
     r.id = now.veh_id;
     r.flags = (now.flags & kEngineOn ? 1u : 0u) | (now.flags & kOnFire ? 2u : 0u);
@@ -1761,7 +1795,14 @@ void known_put_main(const State& now)
     r.petrol = now.veh_petrol;
     r.dirt = now.veh_dirt;
     r.tyres = now.veh_tyres;
-    known_put(r, {});
+    return r;
+}
+
+// The vehicle of the main state, read every second.
+void known_put_main(const State& now)
+{
+    if ((now.flags & kHasVehicle) && now.veh_id != 0u)
+        known_put(main_record(now), {});
 }
 
 void known_to_blob(VehBlob& b)
@@ -2453,6 +2494,7 @@ void extras_reset()
     g_veh_valid = g_out_valid = g_part_valid = g_bags_valid = false;
     g_load_ours = false;
     g_parked_count = 0;
+    g_landing_count = 0;
     g_known_count = 0;
     maker_stop();
     bags_reset();
@@ -2483,11 +2525,10 @@ struct Calmed {
     NativeHandle h{};
     uint64_t model = 0;
     uint32_t id = 0;
-    double settle = 0.0; // the vehicle is still being put in its place: any fire is the load's
+    bool fresh = true; // not looked at since the damage was put back
     float engine = 0.0f, tank = 0.0f;
 };
 constexpr float kWeakPart = 0.5f;
-constexpr double kCalmSettle = 10.0;
 Calmed g_calmed[kMaxVehicles];
 uint32_t g_calmed_count = 0;
 double g_calm_next = 0.0;
@@ -2500,10 +2541,10 @@ void let_burn(NativeHandle h, bool on)
 }
 
 // Before the damage is put back.
-void calm_vehicle(const vise::game::Vehicle& veh, uint32_t id, float engine, float tank, bool was_on_fire)
+void calm_vehicle(const vise::game::Vehicle& veh, const VehRec& r)
 {
     const auto weak = [](float v) { return v >= 0.0f && v < kWeakPart; };
-    if (!cfg.vehicle_damage || was_on_fire || !(weak(engine) || weak(tank)))
+    if (!cfg.vehicle_damage || (r.flags & 2u) || !(weak(r.engine) || weak(r.tank)))
         return;
     uint32_t at = 0;
     while (at < g_calmed_count && !(g_calmed[at].h == veh.handle()))
@@ -2512,9 +2553,9 @@ void calm_vehicle(const vise::game::Vehicle& veh, uint32_t id, float engine, flo
         return;
     if (at == g_calmed_count) {
         ++g_calmed_count;
-        logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X was saved with engine %.2f, tank %.2f; kept from catching fire", id, engine, tank);
+        logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X was saved with engine %.2f, tank %.2f; kept from catching fire", r.id, r.engine, r.tank);
     }
-    g_calmed[at] = Calmed{veh.handle(), veh.model_hash(), id, kCalmSettle, engine, tank};
+    g_calmed[at] = Calmed{veh.handle(), veh.model_hash(), r.id, true, r.engine, r.tank};
     let_burn(veh.handle(), false);
 }
 
@@ -2534,9 +2575,9 @@ void calm_tick(double dt)
         bool over = !veh.exists() || veh.model_hash() != c.model;
         if (!over) {
             const float engine = veh.engine_health(), tank = veh.petrol_tank_health();
-            if (c.settle > 0.0) {
-                c.settle -= kStep;
-                if (i.call<bool>(N::FIRE::IS_ENTITY_ON_FIRE, c.h))
+            if (c.fresh) {
+                c.fresh = false;
+                if (i.call<bool>(N::FIRE::IS_ENTITY_ON_FIRE, c.h)) // lit before it was kept from it
                     (void)i.invoke_void(N::FIRE::STOP_ENTITY_FIRE, c.h, false, false);
                 c.engine = engine;
                 c.tank = tank;
@@ -2551,11 +2592,6 @@ void calm_tick(double dt)
         else
             ++k;
     }
-}
-
-void calm_vehicle(const vise::game::Vehicle& veh, const VehRec& r)
-{
-    calm_vehicle(veh, r.id, r.engine, r.tank, (r.flags & 2u) != 0u);
 }
 
 void vehicle_condition(const vise::game::Vehicle& veh, const VehRec& r)
@@ -2579,6 +2615,43 @@ void vehicle_condition(const vise::game::Vehicle& veh, const VehRec& r)
         veh.set_dirt_level(r.dirt);
 }
 
+// Takes away what stands where a vehicle is about to be put, traffic above all: two vehicles in one place are thrown
+// apart and wrecked. The game's vehicle script clears the place with the same mask before it puts a vehicle there.
+void clear_spot(uint64_t model, const Vec3& at)
+{
+    constexpr uint64_t kMask = 0x0B5C018Bu;
+    const auto i = inv();
+    alignas(16) float lo[4]{}, hi[4]{};
+    (void)i.invoke_void(N::MISC::GET_MODEL_DIMENSIONS, model, &lo[0], &hi[0]);
+    const float half = 0.5f * std::fmax(hi[0] - lo[0], hi[1] - lo[1]);
+    (void)i.invoke_void(N::MISC::CLEAR_AREA, at, half >= 1.0f && half <= 10.0f ? half : 2.5f, kMask);
+}
+
+// A vehicle that has just been moved drops to the ground and can be hit before it stands. It takes no damage until
+// then, and its condition is put back once, when that is over (landing_tick).
+void land_vehicle(const vise::game::Vehicle& veh, const VehRec& r)
+{
+    uint32_t at = 0;
+    while (at < g_landing_count && !(g_landing[at].h == veh.handle()))
+        ++at;
+    if (at == kMaxVehicles) {
+        vehicle_condition(veh, r);
+        return;
+    }
+    if (at == g_landing_count)
+        ++g_landing_count;
+    g_landing[at] = Landing{veh.handle(), r, 0.0};
+    VehRec& l = g_landing[at].r;
+    l.model = veh.model_hash();
+    if (!cfg.vehicle_damage) { // it will be repaired
+        l.body = l.engine = l.tank = 1.0f;
+        l.tyres = 0u;
+        l.flags &= ~2u;
+    }
+    calm_vehicle(veh, l);
+    (void)inv().invoke_void(N::ENTITY::SET_ENTITY_INVINCIBLE, veh.handle(), true);
+}
+
 void place_vehicle(const vise::game::Vehicle& veh, const VehRec& r)
 {
     const bool ground = stands_on_ground(r.model);
@@ -2587,7 +2660,7 @@ void place_vehicle(const vise::game::Vehicle& veh, const VehRec& r)
         veh.set_on_ground_properly();
     else
         veh.set_rotation_rad(Vec3{r.rx, r.ry, r.rz});
-    vehicle_condition(veh, r);
+    land_vehicle(veh, r);
 }
 
 // The same for a place without ground under it yet: the vehicle stays frozen there. False when there is no room to
@@ -2611,6 +2684,51 @@ bool send_vehicle_far(const vise::game::Vehicle& veh, const VehRec& r)
 
 bool personal_vehicle(uint32_t veh_id);
 bool main_restore_busy() { return g.phase != Phase::idle && g.phase != Phase::done; }
+
+bool has_landed(const vise::game::Vehicle& veh, double t)
+{
+    constexpr double kLeast = 1.0, kMost = 8.0;
+    if (main_restore_busy() && veh.handle() == g.veh) // the player is still being seated
+        return false;
+    if (t < kLeast)
+        return false;
+    const auto i = inv();
+    return t >= kMost || i.call<NativeHandle>(N::VEHICLE::GET_PED_IN_VEHICLE_SEAT, veh.handle(), int32_t{-1}).valid() ||
+           (i.call<bool>(N::ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY, veh.handle()) && veh.speed() < 0.5f);
+}
+
+void landing_tick(double dt)
+{
+    if (!g_landing_count || s.loading.load() == 1)
+        return;
+    const auto i = inv();
+    for (uint32_t k = 0; k < g_landing_count;) {
+        Landing& l = g_landing[k];
+        const vise::game::Vehicle veh(i, l.h);
+        if (veh.exists() && veh.model_hash() == l.r.model) {
+            l.t += dt;
+            if (!has_landed(veh, l.t)) {
+                ++k;
+                continue;
+            }
+            const auto ps = veh.petrol_capacity_and_level();
+            const bool fire = i.call<bool>(N::FIRE::IS_ENTITY_ON_FIRE, l.h);
+            logf(VISE_LOG_INFO,
+                 "load where saved: vehicle 0x%08X stands after %.1f s: body %.2f, engine %.2f, tank %.2f, fuel %.2f%s; "
+                 "put back as saved: %.2f, %.2f, %.2f, %.2f",
+                 l.r.id, l.t, veh.body_health(), veh.engine_health(), veh.petrol_tank_health(),
+                 ps && ps->capacity > 0.0f ? ps->level / ps->capacity : -1.0f, fire ? ", on fire" : "", l.r.body, l.r.engine, l.r.tank,
+                 l.r.petrol);
+            (void)i.invoke_void(N::ENTITY::SET_ENTITY_INVINCIBLE, l.h, false);
+            if (fire && !(l.r.flags & 2u))
+                (void)i.invoke_void(N::FIRE::STOP_ENTITY_FIRE, l.h, false, false);
+            if (!cfg.vehicle_damage)
+                (void)veh.repair();
+            vehicle_condition(veh, l.r);
+        }
+        l = g_landing[--g_landing_count];
+    }
+}
 
 // Close enough to the saved place to be called the same; what stands on the ground must also face the same way.
 bool stands_as_saved(const vise::game::Vehicle& veh, const VehRec& r)
@@ -2692,6 +2810,7 @@ void extras_tick(double dt)
                     const float px = r.x - me.x, py = r.y - me.y;
                     const float metres = std::sqrt(px * px + py * py);
                     if (metres <= kMoveRadius) {
+                        clear_spot(r.model, Vec3{r.x, r.y, r.z});
                         place_vehicle(veh, r);
                     } else if (!send_vehicle_far(veh, r)) {
                         g_xv.done[m] = true;
@@ -3246,7 +3365,8 @@ bool finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
     const auto i = inv();
     const vise::game::Vehicle veh(i, h);
     const bool inside = (st.flags & kInVehicle) != 0u;
-    calm_vehicle(veh, st.veh_id, st.veh_engine, st.version >= 2u ? st.veh_tank : -1.0f, (st.flags & kOnFire) != 0u);
+    const VehRec r = main_record(st);
+    calm_vehicle(veh, r);
     // A vehicle the game brought back is complete, but it may have parked it somewhere other than where it stood
     // when saved (its spot at home, or a place near the player): then it goes back to the saved place.
     if (!inside && ((!created && dist <= 1.0f) || vise::game::Player::local(i).current_vehicle(true).handle() == h))
@@ -3254,23 +3374,11 @@ bool finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
     release_hold();
     const bool air = (st.flags & kAirborne) != 0u;
     const bool move = air || created || dist > 1.0f;
+    if (move && !created && !air) // for a new one the place was cleared before it was made
+        clear_spot(st.veh_model, Vec3{st.vx, st.vy, st.vz});
     if (move)
         to_saved_place(veh, st);
-    if (!cfg.vehicle_damage)
-        (void)veh.repair();
-    if (cfg.vehicle_damage && st.veh_body >= 0.0f && st.veh_body <= 1.0f)
-        veh.set_body_health(st.veh_body);
-    if (cfg.vehicle_damage && st.veh_engine >= 0.0f && st.veh_engine <= 1.0f)
-        veh.set_engine_health(st.veh_engine);
-    if (cfg.vehicle_damage && st.veh_tank >= 0.0f && st.veh_tank <= 1.0f)
-        veh.set_petrol_tank_health(st.veh_tank);
-    if (st.veh_petrol >= 0.0f && st.veh_petrol <= 1.0f)
-        veh.set_petrol_level_fraction(st.veh_petrol);
-    if (st.veh_dirt >= 0.0f && st.veh_dirt <= 1.0f)
-        veh.set_dirt_level(st.veh_dirt);
-    for (int32_t t = 0; t < vise::game::Vehicle::kScriptTyreCount; ++t)
-        if (cfg.vehicle_damage && (st.veh_tyres & (1u << t)) && !i.call<bool>(N::VEHICLE::IS_VEHICLE_TYRE_BURST, h, t, false))
-            (void)i.invoke_void(N::VEHICLE::SET_VEHICLE_TYRE_BURST, h, t, false, 1000.0f);
+    land_vehicle(veh, r);
     if (!inside)
         return move;
     if (!seat_player(st)) {
@@ -3496,6 +3604,8 @@ void restore_tick(double dt)
     }
     case Phase::vehicle_model: {
         if (i.call<bool>(N::STREAMING::HAS_MODEL_LOADED, st.veh_model)) {
+            if (!(st.flags & kAirborne))
+                clear_spot(st.veh_model, Vec3{st.vx, st.vy, st.vz});
             g.phase = Phase::vehicle_create;
             g.timer = 0.0;
         } else if (g.timer > 10.0) {
@@ -4295,6 +4405,7 @@ void maker_tick(double dt)
                 maker_stop();
                 return;
             }
+            clear_spot(v->r.model, Vec3{v->r.x, v->r.y, v->r.z});
             g_maker.step = VehicleMaker::Step::create;
             g_maker.t = 0.0;
         } else if (g_maker.t > 10.0) {
@@ -4812,6 +4923,8 @@ const char* still_restoring()
         return "the player's vehicle";
     if (g.pending.flags & kAirborne) // it flies: the controls are needed now
         return nullptr;
+    if (landing_record(g.veh))
+        return "the player's vehicle";
     if (g_xv.active && kExtraVehiclesWindow - g_xv.left < 1.2)
         return "parked vehicles";
     if (partner_busy() && cfg.partner && (g_part_pending.flags & kPartnerAlong))
@@ -4864,6 +4977,7 @@ void VISE_CALL on_tick(void*, double dt)
     repair_tick(); // before the restore seats the player
     restore_tick(dt);
     extras_tick(dt);
+    landing_tick(dt);
     calm_tick(dt);
     partner_tick(dt);
     outfit_tick(dt);
