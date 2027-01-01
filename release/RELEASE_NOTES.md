@@ -1,10 +1,13 @@
-## Changes since 1.4.0
+## Changes since 1.4.1
 
 ### Vehicles
-- Fixed: a vehicle that was fine when you saved could be on fire, broken or out of fuel right after a load. The mod now clears the place before it puts the vehicle there, keeps it from taking damage until it stands, and then sets its condition and fuel from the save.
+- Fixed: a vehicle with a damaged engine could come back with a dead one, or on fire, although it still drove when you saved. The game tracks damage for every vehicle part. The mod saved only the average and gave it to all of them. Now each part gets its own damage back.
+- A vehicle that the game puts in its place by itself now keeps its damage too.
 
-Your existing saves work, you don't need to make a new one.
+Old saves work, but they don't say which parts were damaged. From such a save the engine and the fuel tank come back as the game makes them, usually intact. Make a new save once to have their damage kept. Dents in the bodywork are not saved.
 
-**Updating from 1.4.0:** close the game and replace `plugins\load-where-saved.asi`. The ini has not changed.
+If you'd rather get vehicles back repaired, set `restore_vehicle_damage=0` in `plugins\load-where-saved.ini`.
+
+**Updating from 1.4.1:** close the game and replace `plugins\load-where-saved.asi`. The ini has not changed.
 
 Needs GTA VI build 1.0.2.1, VODKA 0.8 or newer and [VISE](https://github.com/letilav0/VISE/releases/latest) (the plugin loader) 0.9 or newer. New here? See the [README](https://github.com/utachiwana/gta6-load-where-saved#readme).

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.2
+
+Vehicles:
+- Fixed: a vehicle with a lightly damaged engine could come back with a dead one, on fire. The game keeps damage for every
+  part of a vehicle, and the health of its body, engine and tank are averages. The mod saved only the averages and gave
+  them to every part. Now it saves the damage of each part and gives each part its own back.
+- Damage also comes back on a vehicle that the game has put in its place by itself.
+
+Saves:
+- A save made with 1.4.1 or older has only the averages. From such a save the engine and the tank stay as the game makes
+  them, usually sound. Make a new save once to have their damage kept.
+
+For developers:
+- Two more blocks, `load-where-saved-parts` and `load-where-saved-parts2`. `vise.log` lists the damaged parts in the save and, 5 s after they were put
+  back, the ones the vehicle has.
+
 ## 1.4.1
 
 Vehicles:

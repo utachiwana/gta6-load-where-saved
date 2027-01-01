@@ -1,4 +1,4 @@
-// Load Where Saved 1.4.1 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
+// Load Where Saved 1.4.2 - a VISE plugin for GTA VI 1.0.2.1 (Xbox Series build).
 //
 // With "Exact load" on, loading a story save puts the player back exactly as they were when the
 // save was made: same spot and facing, no respawn anim scene, same health, boosts, weapon in hand, time
@@ -58,6 +58,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -71,7 +72,7 @@ using vise::NativeHandle;
 using vise::Vec3;
 namespace N = vise::natives;
 
-constexpr char kModVersion[] = "1.4.1";
+constexpr char kModVersion[] = "1.4.2";
 
 // ---------------------------------------------------------------------------------------------
 // Game function hooks (byte-verified handlers of build 1.0.2.1)
@@ -158,6 +159,16 @@ constexpr uint64_t kEntityFromHandleRva = 0x0133BBD0u; // const NativeHandle* ->
 constexpr uint8_t kEntityFromHandleStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0xF6, 0xB6, 0x0F, 0xFF, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48};
 constexpr uint64_t kDoorKeyRva = 0x052CAC70u; // entity, uint64_t[2]: all zero = no key
 constexpr uint8_t kDoorKeyStart[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xF8, 0x11, 0x02, 0x8B, 0x81};
+// The damage of single vehicle parts. The engine's own functions: handle -> vehicle or null; id at +0x9C of the vehicle ->
+// its part damage or null (nothing damaged yet); all parts of a group, checked only because read_parts walks the list the
+// same way.
+constexpr uint64_t kVehicleFromHandleRva = 0x00D35050u;
+constexpr uint8_t kVehicleFromHandleStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x76, 0x22, 0x70, 0xFF, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48};
+constexpr uint64_t kPartDamageRva = 0x04DB7B80u;
+constexpr uint8_t kPartDamageStart[] = {0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x24, 0x78, 0xE0, 0x05, 0xC4, 0xE2, 0x78, 0xF7};
+constexpr uint64_t kPartsOfGroupRva = 0x000F0100u;
+constexpr uint8_t kPartsOfGroupStart[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55,
+                                          0x53, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x81, 0x4C, 0x01, 0x00, 0x00};
 // The prompt "come along" (see the top of the file). PLAYER::_REGISTER_INTERACTION_GROUP (kind, v3, ped, v3, ...) -> group,
 // _ADD_INTERACTION_OPTION (group, kind) -> option, _GRANT_INTERACTION (option): the script allows the option now.
 // Of the partner's two options of this kind only "come along" is ever granted; the other one hands over an item.
@@ -386,14 +397,17 @@ bool state_ok(State& s, uint32_t size)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Four more blocks in the save, taken together with the main one: every vehicle the game keeps (where it stands, what
-// condition it is in), what the player wears, the other story character, and the bags of both.
+// More blocks in the save, taken together with the main one: every vehicle the game keeps (where it stands, what
+// condition it is in), the damage of their parts, what the player wears, the other story character,
+// the bags of both and their long guns.
 
 constexpr char kVehBlobName[] = "load-where-saved-vehicles";
 constexpr char kOutfitBlobName[] = "load-where-saved-outfit";
 constexpr char kPartnerBlobName[] = "load-where-saved-partner";
 constexpr char kBagBlobName[] = "load-where-saved-bags";
 constexpr char kLongBlobName[] = "load-where-saved-longguns";
+constexpr char kPartsBlobName[][28] = {"load-where-saved-parts", "load-where-saved-parts2"};
+constexpr uint32_t kPartsMagic = 0x3144574Cu;   // "LWD1"
 constexpr uint32_t kLongMagic = 0x314C574Cu;    // "LWL1"
 constexpr uint32_t kBagMagic = 0x3142574Cu;     // "LWB1"
 constexpr uint32_t kPartnerMagic = 0x3150574Cu; // "LWP1"
@@ -483,7 +497,20 @@ struct LongBlob {
     uint32_t reserved;
     LongRec rec[16];
 };
+// Body, engine and tank health are averages over the parts of a group. Written back, an average goes into every part
+// alike, so one broken hose comes back as a damaged engine, which then dies. So the damage of each part is kept.
+struct PartCell {
+    uint32_t name; // of the part; a vehicle starts with a cell {VehRec::id, how many parts follow}, where id 0 is the
+                   // vehicle of the main block when the game does not keep it
+    uint32_t raw;  // a float, as _GET_VEHICLE_PART_RAW_DAMAGE gives it; a part that is not listed has no damage
+};
+struct PartsBlob {
+    ExtraHead head; // count: cells
+    PartCell cell[510];
+};
 #pragma pack(pop)
+static_assert(sizeof(PartCell) == 8u && sizeof(PartsBlob) == 4096u);
+constexpr uint32_t kPartsBlobs = 2;
 static_assert(sizeof(LongRec) == 24u && sizeof(LongBlob) == 408u);
 static_assert(sizeof(BagRec) == 56u && sizeof(BagBlob) <= 4096);
 static_assert(sizeof(VehBlob) <= 4096 && sizeof(OutfitBlob) <= 4096 && sizeof(PartnerBlob) <= 4096, "a VISE save blob holds 4096 bytes");
@@ -492,6 +519,7 @@ constexpr size_t kExtraCrcStart = offsetof(ExtraHead, crc) + sizeof(uint32_t);
 size_t veh_blob_used(uint32_t n) { return sizeof(ExtraHead) + n * sizeof(VehRec); }
 size_t bag_blob_used(uint32_t n) { return sizeof(ExtraHead) + n * sizeof(BagRec); }
 size_t long_blob_used(uint32_t n) { return offsetof(LongBlob, rec) + n * sizeof(LongRec); }
+size_t parts_blob_used(uint32_t n) { return sizeof(ExtraHead) + n * sizeof(PartCell); }
 size_t outfit_blob_used(uint32_t n) { return offsetof(OutfitBlob, item) + n * sizeof(uint64_t); }
 size_t partner_blob_used(uint32_t n) { return offsetof(PartnerBlob, item) + n * sizeof(uint64_t); }
 
@@ -523,6 +551,11 @@ bool bag_blob_ok(const BagBlob& b, uint32_t got, uint32_t stamp)
 bool long_blob_ok(const LongBlob& b, uint32_t got, uint32_t stamp)
 {
     return b.head.count <= std::size(b.rec) && extra_ok(b.head, &b, got, long_blob_used(b.head.count), kLongMagic, stamp);
+}
+
+bool parts_blob_ok(const PartsBlob& b, uint32_t got, uint32_t stamp)
+{
+    return b.head.count <= std::size(b.cell) && extra_ok(b.head, &b, got, parts_blob_used(b.head.count), kPartsMagic, stamp);
 }
 
 bool outfit_blob_ok(const OutfitBlob& b, uint32_t got, uint32_t stamp)
@@ -1422,6 +1455,215 @@ void capture_details(State& st, NativeHandle veh)
             st.door[d] = i.call<float>(N::VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO, veh, d);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The damaged parts of vehicles (see PartCell)
+
+using VehicleFromHandle = void*(const NativeHandle*);
+using PartDamage = const uint8_t*(uint32_t);
+VehicleFromHandle* g_vehicle_from_handle = nullptr;
+PartDamage* g_part_damage = nullptr;
+
+bool bind_part_functions()
+{
+    if (!same_code(kVehicleFromHandleRva, kVehicleFromHandleStart, sizeof kVehicleFromHandleStart) ||
+        !same_code(kPartDamageRva, kPartDamageStart, sizeof kPartDamageStart) ||
+        !same_code(kPartsOfGroupRva, kPartsOfGroupStart, sizeof kPartsOfGroupStart))
+        return false;
+    g_vehicle_from_handle = reinterpret_cast<VehicleFromHandle*>(g_image + kVehicleFromHandleRva);
+    g_part_damage = reinterpret_cast<PartDamage*>(g_image + kPartDamageRva);
+    return true;
+}
+
+struct Part {
+    uint32_t name;
+    float raw, most;
+};
+constexpr uint32_t kMaxParts = 200;
+struct PartSet {
+    uint32_t veh = 0, n = 0;
+    Part part[kMaxParts]{};
+};
+
+template <class T>
+T peek(const void* p, size_t at)
+{
+    T v;
+    std::memcpy(&v, static_cast<const uint8_t*>(p) + at, sizeof v);
+    return v;
+}
+
+// The parts of `h` that have any damage. False when it cannot be told.
+bool read_parts(NativeHandle h, PartSet& out)
+{
+    out.n = 0;
+    if (!g_part_damage || !h.valid())
+        return false;
+    alignas(16) const NativeHandle handle = h;
+    const void* const veh = g_vehicle_from_handle(&handle);
+    if (!veh)
+        return false;
+    const uint8_t* const all = g_part_damage(peek<uint32_t>(veh, 0x9C));
+    if (!all)
+        return true; // never damaged
+    const uint32_t count = peek<uint32_t>(all, 0x14C);
+    const auto* p = peek<const uint8_t*>(all, 0x150);
+    if (count > 1024u || (count && !p))
+        return false;
+    // A part: what it is, its limits {float most, u32 kind} or null for the usual ones, and the damage.
+    for (uint32_t k = 0; k < count; ++k, p += 0x20) {
+        const auto* const def = peek<const uint8_t*>(p, 0);
+        const float raw = peek<float>(p, 0x10);
+        if (!def || !std::isfinite(raw) || raw <= 0.0f)
+            continue;
+        if (out.n == kMaxParts)
+            return false;
+        const auto* const own = peek<const uint8_t*>(p, 8);
+        const auto* const usual = peek<const uint8_t*>(def, 0x10);
+        out.part[out.n++] = Part{peek<uint32_t>(def, 0), raw, own ? peek<float>(own, 0) : usual ? peek<float>(usual, 8) : 0.0f};
+    }
+    return true;
+}
+
+PartSet g_parts[kMaxVehicles + 1];
+uint32_t g_parts_count = 0;
+NativeHandle g_state_vehicle{}; // the vehicle of the main block as last captured
+
+const PartSet* parts_find(uint32_t veh)
+{
+    for (uint32_t k = 0; k < g_parts_count; ++k)
+        if (g_parts[k].veh == veh)
+            return &g_parts[k];
+    return nullptr;
+}
+
+bool in_list(uint32_t veh);
+
+void parts_put(const PartSet& p)
+{
+    uint32_t at = 0;
+    while (at < g_parts_count && g_parts[at].veh != p.veh)
+        ++at;
+    for (uint32_t k = 0; at == std::size(g_parts) && k < g_parts_count; ++k)
+        if (g_parts[k].veh && !in_list(g_parts[k].veh)) // no longer kept
+            at = k;
+    if (at == std::size(g_parts))
+        return;
+    if (at == g_parts_count)
+        ++g_parts_count;
+    g_parts[at] = p;
+}
+
+void parts_forget(uint32_t veh)
+{
+    for (uint32_t k = 0; k < g_parts_count; ++k)
+        if (g_parts[k].veh == veh) {
+            g_parts[k] = g_parts[--g_parts_count];
+            return;
+        }
+}
+
+const VehRec* landing_record(NativeHandle h);
+
+void parts_look(uint32_t veh, NativeHandle h)
+{
+    if (!h.valid() || landing_record(h)) // its damage is not back yet: what was loaded holds
+        return;
+    PartSet p;
+    p.veh = veh;
+    if (read_parts(h, p))
+        parts_put(p);
+    else
+        parts_forget(veh);
+}
+
+// The main vehicle first. A vehicle goes in whole or not at all; returns how many found no room.
+uint32_t parts_to_blobs(PartsBlob (&b)[kPartsBlobs], const State& now, const VehBlob& list)
+{
+    std::memset(&b, 0, sizeof b);
+    uint32_t n[kPartsBlobs]{}, left_out = 0;
+    const auto add = [&](uint32_t veh) {
+        const PartSet* const p = parts_find(veh);
+        if (!p)
+            return;
+        uint32_t at = 0;
+        while (at < kPartsBlobs && n[at] + 1u + p->n > std::size(b[at].cell))
+            ++at;
+        if (at == kPartsBlobs) {
+            ++left_out;
+            return;
+        }
+        b[at].cell[n[at]++] = PartCell{veh, p->n};
+        for (uint32_t k = 0; k < p->n; ++k)
+            b[at].cell[n[at]++] = PartCell{p->part[k].name, std::bit_cast<uint32_t>(p->part[k].raw)};
+    };
+    const uint32_t mine = now.flags & kHasVehicle ? now.veh_id : 0u;
+    if (now.flags & kHasVehicle)
+        add(mine);
+    for (uint32_t k = 0; k < list.head.count; ++k)
+        if (list.rec[k].id && list.rec[k].id != mine)
+            add(list.rec[k].id);
+    for (uint32_t k = 0; k < kPartsBlobs; ++k)
+        b[k].head.count = static_cast<uint16_t>(n[k]);
+    return left_out;
+}
+
+// Adds what a block holds.
+void parts_from_blob(const PartsBlob& b)
+{
+    for (uint32_t k = 0; k < b.head.count;) {
+        PartSet p;
+        p.veh = b.cell[k].name;
+        const uint32_t n = b.cell[k++].raw;
+        if (n > kMaxParts || k + n > b.head.count || g_parts_count == std::size(g_parts))
+            return;
+        for (const uint32_t end = k + n; k < end; ++k)
+            if (const float raw = std::bit_cast<float>(b.cell[k].raw); std::isfinite(raw) && raw > 0.0f)
+                p.part[p.n++] = Part{b.cell[k].name, raw, 0.0f};
+        if (!parts_find(p.veh))
+            g_parts[g_parts_count++] = p;
+    }
+}
+
+// Gives every part the damage it had: the listed ones theirs, all others none.
+void write_parts(NativeHandle h, const PartSet& want)
+{
+    const auto i = inv();
+    const auto set = [&](uint32_t name, float raw) { // not as a share, not on top of what there is, nobody did it
+        (void)i.invoke_void(N::VEHICLE::_SET_VEHICLE_PART_DAMAGE, h, static_cast<int32_t>(name), raw, false, false, NativeHandle{}, int32_t{0});
+    };
+    PartSet now;
+    if (!read_parts(h, now))
+        return;
+    const auto find = [](const PartSet& p, uint32_t name) -> const Part* {
+        const Part* const end = p.part + p.n;
+        const Part* const e = std::find_if(p.part, end, [name](const Part& q) { return q.name == name; });
+        return e == end ? nullptr : e;
+    };
+    for (uint32_t k = 0; k < now.n; ++k)
+        if (!find(want, now.part[k].name))
+            set(now.part[k].name, 0.0f);
+    for (uint32_t k = 0; k < want.n; ++k) {
+        const Part* const p = find(now, want.part[k].name);
+        if (!p || std::fabs(p->raw - want.part[k].raw) > 0.01f)
+            set(want.part[k].name, want.part[k].raw);
+    }
+}
+
+void parts_text(const PartSet& p, char* buf, size_t size)
+{
+    size_t at = 0;
+    buf[0] = '\0';
+    for (uint32_t k = 0; k < p.n && at < size; ++k) {
+        const int n = p.part[k].most > 0.0f ? std::snprintf(buf + at, size - at, "%s%08X %.0f of %.0f", k ? ", " : "", p.part[k].name, p.part[k].raw, p.part[k].most)
+                                            : std::snprintf(buf + at, size - at, "%s%08X %.0f", k ? ", " : "", p.part[k].name, p.part[k].raw);
+        if (n < 0)
+            return;
+        at += static_cast<size_t>(n);
+    }
+    if (!p.n)
+        std::snprintf(buf, size, "none");
+}
+
 // A vehicle the mod has just put in its place (see land_vehicle). Its condition is put back once it stands there, so
 // until then a save takes the condition from here and not from the vehicle.
 struct Landing {
@@ -1431,6 +1673,13 @@ struct Landing {
 };
 Landing g_landing[kMaxVehicles];
 uint32_t g_landing_count = 0;
+struct After { // one look at it some time after its condition was put back, for the log
+    NativeHandle h{};
+    uint32_t id = 0;
+    double t = 0.0;
+};
+After g_after[kMaxVehicles];
+uint32_t g_after_count = 0;
 
 const VehRec* landing_record(NativeHandle h)
 {
@@ -1495,6 +1744,7 @@ bool capture(State& st)
         st.wy = w->y;
         st.wz = w->z;
     }
+    g_state_vehicle = {};
     const auto in_now = player.current_vehicle(false);
     // GET_VEHICLE_PED_IS_USING knows only the present; the last vehicle has a native of its own.
     const auto veh = in_now.valid()
@@ -1506,6 +1756,7 @@ bool capture(State& st)
         const float dx = v.x - p.x, dy = v.y - p.y;
         if (in_now.valid() || dx * dx + dy * dy < 60.0f * 60.0f) { // only the car at hand
             st.flags |= kHasVehicle;
+            g_state_vehicle = veh.handle();
             if (in_now.valid())
                 st.flags |= kInVehicle | kSeatExact;
             st.veh_model = veh.model_hash();
@@ -1705,6 +1956,8 @@ KnownVehicle* known_find(uint32_t id)
             return &g_known[k];
     return nullptr;
 }
+
+bool in_list(uint32_t veh) { return known_find(veh) != nullptr; }
 
 void known_remove(uint32_t at)
 {
@@ -2235,6 +2488,8 @@ void keep_unfinished_vehicles(VehBlob& b)
 // The vehicles and the outfit go next to the main block; they are written only when the main block went in, and
 // carry its crc so that a load takes all three or none.
 struct Extras { // the blocks as last written
+    PartsBlob parts[kPartsBlobs];
+    uint32_t parts_left_out = 0;
     LongBlob longs;
     BagBlob bags;
     VehBlob veh;
@@ -2247,9 +2502,15 @@ struct Extras { // the blocks as last written
 };
 Extras g_extras;
 
-void write_extras(uint32_t stamp)
+void write_extras(const State& now)
 {
     Extras& e = g_extras;
+    const uint32_t stamp = now.crc;
+    if (const uint32_t n = parts_to_blobs(e.parts, now, e.veh); n != e.parts_left_out) {
+        e.parts_left_out = n;
+        if (n)
+            logf(VISE_LOG_WARN, "load where saved: no room in the save for the damage of %u vehicle(s)", n);
+    }
     seal_extra(e.veh, kVehMagic, veh_blob_used(e.veh.head.count), stamp);
     seal_extra(e.out, kOutfitMagic, outfit_blob_used(e.out.head.count), stamp);
     seal_extra(e.part, kPartnerMagic, partner_blob_used(e.part.head.count), stamp);
@@ -2259,6 +2520,10 @@ void write_extras(uint32_t stamp)
     seal_extra(e.bags, kBagMagic, bag_blob_used(e.bags.head.count), stamp);
     put(kBagBlobName, &e.bags, bag_blob_used(e.bags.head.count));
     seal_extra(e.longs, kLongMagic, long_blob_used(e.longs.head.count), stamp);
+    for (uint32_t k = 0; k < kPartsBlobs; ++k) {
+        seal_extra(e.parts[k], kPartsMagic, parts_blob_used(e.parts[k].head.count), stamp);
+        put(kPartsBlobName[k], &e.parts[k], parts_blob_used(e.parts[k].head.count));
+    }
     put(kLongBlobName, &e.longs, long_blob_used(e.longs.head.count));
     put(kVehBlobName, &e.veh, veh_blob_used(e.veh.head.count));
     put(kOutfitBlobName, &e.out, outfit_blob_used(e.out.head.count));
@@ -2295,6 +2560,24 @@ void store_bags(uint32_t character)
     capture_bags(b, kCharacters[1 - me], partner_ped(kCharacters[1 - me]));
 }
 
+// Still waiting to be put back where and how it was saved.
+bool vehicle_unfinished(uint32_t id)
+{
+    for (uint32_t m = 0; g_xv.active && m < g_veh_pending.head.count; ++m)
+        if (g_veh_pending.rec[m].id == id)
+            return !g_xv.done[m] && !g_xv.in_place[m] && !g_xv.moves[m];
+    return false;
+}
+
+// The main block's vehicle; with no id of the game it goes under 0.
+void look_at_my_parts(const State& now)
+{
+    if (!(now.flags & kHasVehicle))
+        parts_forget(0u);
+    else if (!vehicle_unfinished(now.veh_id))
+        parts_look(now.veh_id, g_state_vehicle);
+}
+
 bool is_parked(NativeHandle h);
 
 // A vehicle that is suddenly somewhere else, and not because the player drove it: the game has placed it anew.
@@ -2318,6 +2601,7 @@ bool refresh_extras(const State& now)
     if (!e.valid || e.generation != g.generation || e.character != now.character || now_ms() - e.taken_ms > 60000u ||
         dx * dx + dy * dy > 300.0f * 300.0f)
         return false;
+    look_at_my_parts(now);
     if (cfg.personal_vehicles) {
         known_put_main(now);
         known_to_blob(e.veh);
@@ -2335,7 +2619,7 @@ bool refresh_extras(const State& now)
         }
         e.part = b;
     }
-    write_extras(now.crc);
+    write_extras(now);
     return true;
 }
 
@@ -2356,11 +2640,14 @@ void store_extras(const State& now, bool quiet)
                 continue; // sent far away: its place is the saved one, whatever becomes of it without ground
             tell_jump(vb.rec[k], g_found_vehicle[k]);
             known_put(vb.rec[k], g_found_vehicle[k]);
+            if (!vehicle_unfinished(vb.rec[k].id))
+                parts_look(vb.rec[k].id, g_found_vehicle[k]);
         }
         known_put_main(now);
         known_to_blob(vb);
         keep_unfinished_vehicles(vb);
     }
+    look_at_my_parts(now);
     uint32_t items = 0;
     if (cfg.outfit && g_or.ph != OutPhase::idle && now.character == g_out_pending.character) {
         items = g_out_pending.head.count; // not on the player yet
@@ -2381,7 +2668,7 @@ void store_extras(const State& now, bool quiet)
     }
     store_longs(now.character);
     store_bags(now.character);
-    write_extras(now.crc);
+    write_extras(now);
     g_extras.valid = true;
     g_extras.generation = g.generation;
     g_extras.taken_ms = now_ms();
@@ -2495,6 +2782,8 @@ void extras_reset()
     g_load_ours = false;
     g_parked_count = 0;
     g_landing_count = 0;
+    g_after_count = 0;
+    g_parts_count = 0;
     g_known_count = 0;
     maker_stop();
     bags_reset();
@@ -2599,12 +2888,12 @@ void vehicle_condition(const vise::game::Vehicle& veh, const VehRec& r)
     const auto i = inv();
     calm_vehicle(veh, r);
     if (cfg.vehicle_damage) {
-        if (r.body >= 0.0f && r.body <= 1.0f)
+        if (const PartSet* const p = parts_find(r.id))
+            write_parts(veh.handle(), *p);
+        // A save of 1.4.1 or older has the averages only. In the engine and the tank those do harm (see PartCell), so
+        // these stay as the game made them.
+        else if (r.body >= 0.0f && r.body <= 1.0f)
             veh.set_body_health(r.body);
-        if (r.engine >= 0.0f && r.engine <= 1.0f)
-            veh.set_engine_health(r.engine);
-        if (r.tank >= 0.0f && r.tank <= 1.0f)
-            veh.set_petrol_tank_health(r.tank);
         for (int32_t t = 0; t < vise::game::Vehicle::kScriptTyreCount; ++t)
             if ((r.tyres & (1u << t)) && !i.call<bool>(N::VEHICLE::IS_VEHICLE_TYRE_BURST, veh.handle(), t, false))
                 (void)i.invoke_void(N::VEHICLE::SET_VEHICLE_TYRE_BURST, veh.handle(), t, false, 1000.0f);
@@ -2647,6 +2936,12 @@ void land_vehicle(const vise::game::Vehicle& veh, const VehRec& r)
         l.body = l.engine = l.tank = 1.0f;
         l.tyres = 0u;
         l.flags &= ~2u;
+        PartSet none;
+        none.veh = l.id;
+        parts_put(none);
+    } else if (!parts_find(l.id)) { // not known what was broken: see vehicle_condition
+        l.engine = veh.engine_health();
+        l.tank = veh.petrol_tank_health();
     }
     calm_vehicle(veh, l);
     (void)inv().invoke_void(N::ENTITY::SET_ENTITY_INVINCIBLE, veh.handle(), true);
@@ -2725,8 +3020,43 @@ void landing_tick(double dt)
             if (!cfg.vehicle_damage)
                 (void)veh.repair();
             vehicle_condition(veh, l.r);
+            if (cfg.vehicle_damage) {
+                char text[340];
+                const PartSet* const p = parts_find(l.r.id);
+                if (p)
+                    parts_text(*p, text, sizeof text);
+                logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X: %u damaged part(s) in the save: %s", l.r.id, p ? p->n : 0u,
+                     p ? text : "not known (saved by 1.4.1 or older); engine and tank left as the game made them");
+            }
+            if (g_after_count < kMaxVehicles)
+                g_after[g_after_count++] = After{l.h, l.r.id, 0.0};
         }
         l = g_landing[--g_landing_count];
+    }
+}
+
+void after_tick(double dt)
+{
+    constexpr double kAfter = 5.0;
+    const auto i = inv();
+    for (uint32_t k = 0; k < g_after_count;) {
+        After& a = g_after[k];
+        const vise::game::Vehicle veh(i, a.h);
+        const bool here = veh.exists();
+        if (here && (a.t += dt) < kAfter) {
+            ++k;
+            continue;
+        }
+        if (here) {
+            char text[300] = "cannot be read";
+            PartSet p;
+            if (read_parts(a.h, p))
+                parts_text(p, text, sizeof text);
+            logf(VISE_LOG_INFO, "load where saved: vehicle 0x%08X %.0f s later: body %.2f, engine %.2f, tank %.2f%s; %u damaged part(s): %s",
+                 a.id, a.t, veh.body_health(), veh.engine_health(), veh.petrol_tank_health(),
+                 i.call<bool>(N::FIRE::IS_ENTITY_ON_FIRE, a.h) ? ", on fire" : "", p.n, text);
+        }
+        a = g_after[--g_after_count];
     }
 }
 
@@ -2792,8 +3122,13 @@ void extras_tick(double dt)
                     if (veh.speed() > 2.0f)
                         break; // still dropping to the ground: look again on the next pass
                     if (stands_as_saved(veh, r)) {
-                        if (g_xv.in_place[m] == 0u && g_xv.moves[m] == 0u) // the game has put the damage back itself
-                            calm_vehicle(veh, r);
+                        if (g_xv.in_place[m] == 0u && g_xv.moves[m] == 0u) {
+                            // The game has put it there itself, but not always with its damage.
+                            if (cfg.vehicle_damage && parts_find(r.id))
+                                land_vehicle(veh, r);
+                            else
+                                calm_vehicle(veh, r);
+                        }
                         if (++g_xv.in_place[m] >= kPassesInPlace)
                             g_xv.done[m] = true;
                         break;
@@ -3007,6 +3342,15 @@ void save_data_tick(double dt)
                                                 &lsize, &lpres) == VISE_OK && lpres == 1;
             longs_loaded(g.pending_valid && lok && long_blob_ok(lb, lsize, loaded.crc) ? &lb : nullptr, g.pending_valid,
                          loaded.character, loaded.weapon);
+            for (const char* const name : kPartsBlobName) {
+                static PartsBlob db;
+                std::memset(&db, 0, sizeof db);
+                uint32_t dsize = 0;
+                int32_t dpres = 0;
+                if (g.ui.save_data_get(g.ui.ctx, name, &g2, reinterpret_cast<char*>(&db), sizeof db, &dsize, &dpres) == VISE_OK &&
+                    dpres == 1 && g.pending_valid && parts_blob_ok(db, dsize, loaded.crc))
+                    parts_from_blob(db);
+            }
             if (g_veh_valid) {
                 g_veh_pending = vb;
                 known_from_blob(vb);
@@ -3366,7 +3710,8 @@ bool finish_vehicle(NativeHandle h, const State& st, float dist, bool created)
     const vise::game::Vehicle veh(i, h);
     const bool inside = (st.flags & kInVehicle) != 0u;
     const VehRec r = main_record(st);
-    calm_vehicle(veh, r);
+    if (parts_find(r.id))
+        calm_vehicle(veh, r);
     // A vehicle the game brought back is complete, but it may have parked it somewhere other than where it stood
     // when saved (its spot at home, or a place near the player): then it goes back to the saved place.
     if (!inside && ((!created && dist <= 1.0f) || vise::game::Player::local(i).current_vehicle(true).handle() == h))
@@ -4978,6 +5323,7 @@ void VISE_CALL on_tick(void*, double dt)
     restore_tick(dt);
     extras_tick(dt);
     landing_tick(dt);
+    after_tick(dt);
     calm_tick(dt);
     partner_tick(dt);
     outfit_tick(dt);
@@ -5176,6 +5522,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         st_boost = api.register_hook(kConditionRva, &on_condition, &g.orig_condition, &g.h_condition, kConditionStart);
     if (st_boost != VISE_OK)
         logf(VISE_LOG_WARN, "load where saved: boosts are not kept: %s", why(st_boost));
+    if (cfg.vehicle_damage && !bind_part_functions())
+        logf(VISE_LOG_WARN, "load where saved: vehicle damage is not kept: the functions start with other bytes");
     // Without these the partner is still put next to the player, whose press of the prompt then takes them along.
     auto st_prompt = !cfg.partner || bind_prompt_functions() ? VISE_OK : VISE_ERR_NOT_FOUND;
     if (cfg.partner && st_prompt == VISE_OK)
